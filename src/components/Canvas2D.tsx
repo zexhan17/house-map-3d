@@ -1,0 +1,1409 @@
+import { useEffect, useRef } from 'preact/hooks';
+import type {
+  AppMode,
+  EditorTool,
+  Floor,
+  FurnitureItem,
+  FurnitureKind,
+  Opening,
+  Point2D,
+  Room,
+  SelectionTarget,
+  UnitSystem,
+  Wall,
+} from '../types/house';
+import {
+  createId,
+  distance,
+  floorBounds,
+  formatArea,
+  formatLength,
+  pointInPolygon,
+  pointOnWall,
+  polygonArea,
+  polygonCentroid,
+  projectPointToSegment,
+  snapValue,
+  wallAngle,
+  wallLength,
+} from '../core/geometry';
+import { getFurnitureTemplate } from '../core/catalog';
+
+export interface Canvas2DProps {
+  floor: Floor;
+  unit: UnitSystem;
+  mode: AppMode;
+  tool: EditorTool;
+  activeFurnitureKind: FurnitureKind;
+  selection: SelectionTarget;
+  focusPoint?: { x: number; y: number; seq: number } | null;
+  fitTrigger: number;
+  onSelect: (target: SelectionTarget) => void;
+  onChangeFloor: (updater: (floor: Floor) => Floor, recordHistory?: boolean) => void;
+}
+
+interface Camera2D {
+  /** World X at center of canvas */
+  cx: number;
+  /** World Y at center of canvas */
+  cy: number;
+  /** Pixels per meter */
+  scale: number;
+}
+
+type DragState =
+  | { kind: 'pan'; startScreen: Point2D; startCam: Camera2D }
+  | { kind: 'wall_end'; wallId: string; end: 1 | 2 }
+  | { kind: 'wall_move'; wallId: string; startWorld: Point2D; origWall: Wall }
+  | { kind: 'furniture_move'; itemId: string; offset: Point2D }
+  | { kind: 'opening_slide'; openingId: string; wallId: string }
+  | { kind: 'room_vertex'; roomId: string; vertexIdx: number }
+  | { kind: 'room_move'; roomId: string; startWorld: Point2D; origPoints: Point2D[] }
+  | { kind: 'draw_room'; startWorld: Point2D; curWorld: Point2D }
+  | { kind: 'measure'; startWorld: Point2D; curWorld: Point2D }
+  | null;
+
+const GRID_STEP = 0.25;
+
+export function Canvas2D(props: Canvas2DProps) {
+  const {
+    floor,
+    unit,
+    mode,
+    tool,
+    activeFurnitureKind,
+    selection,
+    focusPoint,
+    fitTrigger,
+    onSelect,
+    onChangeFloor,
+  } = props;
+
+  const containerRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+
+  const camRef = useRef<Camera2D>({ cx: 0, cy: 0, scale: 48 });
+  const dragRef = useRef<DragState>(null);
+  const wallDrawStartRef = useRef<Point2D | null>(null);
+  const cursorWorldRef = useRef<Point2D | null>(null);
+  const furnitureRotRef = useRef<number>(0);
+  const hoveredRoomIdRef = useRef<string | null>(null);
+  const spaceDownRef = useRef<boolean>(false);
+  const measureResultRef = useRef<{ a: Point2D; b: Point2D } | null>(null);
+
+  // Keep latest props in a ref for smooth event handlers
+  const propsRef = useRef(props);
+  propsRef.current = props;
+
+  const screenToWorld = (sx: number, sy: number, w: number, h: number): Point2D => {
+    const cam = camRef.current;
+    return {
+      x: (sx - w / 2) / cam.scale + cam.cx,
+      y: (sy - h / 2) / cam.scale + cam.cy,
+    };
+  };
+
+  const snapPoint = (p: Point2D, ignoreWallId?: string): Point2D => {
+    const curFloor = propsRef.current.floor;
+    let best: Point2D | null = null;
+    let bestDist = 0.3;
+    for (const w of curFloor.walls) {
+      if (w.id === ignoreWallId) continue;
+      const p1 = { x: w.x1, y: w.y1 };
+      const p2 = { x: w.x2, y: w.y2 };
+      const d1 = distance(p, p1);
+      if (d1 < bestDist) {
+        bestDist = d1;
+        best = p1;
+      }
+      const d2 = distance(p, p2);
+      if (d2 < bestDist) {
+        bestDist = d2;
+        best = p2;
+      }
+    }
+    if (best) return best;
+    return {
+      x: snapValue(p.x, GRID_STEP),
+      y: snapValue(p.y, GRID_STEP),
+    };
+  };
+
+  const fitView = () => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width < 10 || rect.height < 10) return;
+    const b = floorBounds(propsRef.current.floor);
+    const pad = 2.4;
+    const bw = Math.max(4, b.maxX - b.minX + pad * 2);
+    const bh = Math.max(4, b.maxY - b.minY + pad * 2);
+    const scale = Math.max(12, Math.min(140, Math.min(rect.width / bw, rect.height / bh)));
+    camRef.current = {
+      cx: (b.minX + b.maxX) / 2,
+      cy: (b.minY + b.maxY) / 2,
+      scale,
+    };
+    render();
+  };
+
+  const findNearestWall = (p: Point2D, maxDist = 0.45): { wall: Wall; t: number; dist: number } | null => {
+    let best: { wall: Wall; t: number; dist: number } | null = null;
+    for (const w of propsRef.current.floor.walls) {
+      const proj = projectPointToSegment(p, { x: w.x1, y: w.y1 }, { x: w.x2, y: w.y2 });
+      const threshold = Math.max(maxDist, w.thickness * 0.8 + 0.15);
+      if (proj.dist <= threshold && (!best || proj.dist < best.dist)) {
+        best = { wall: w, t: proj.t, dist: proj.dist };
+      }
+    }
+    return best;
+  };
+
+  const hitTestFurniture = (p: Point2D): FurnitureItem | null => {
+    const items = propsRef.current.floor.furniture;
+    for (let i = items.length - 1; i >= 0; i--) {
+      const f = items[i];
+      const dx = p.x - f.x;
+      const dy = p.y - f.y;
+      const cos = Math.cos(-f.rotation);
+      const sin = Math.sin(-f.rotation);
+      const lx = dx * cos - dy * sin;
+      const ly = dx * sin + dy * cos;
+      if (Math.abs(lx) <= f.width / 2 + 0.08 && Math.abs(ly) <= f.depth / 2 + 0.08) {
+        return f;
+      }
+    }
+    return null;
+  };
+
+  const hitTestOpening = (p: Point2D): Opening | null => {
+    const curFloor = propsRef.current.floor;
+    const wallMap = new Map(curFloor.walls.map((w) => [w.id, w]));
+    for (let i = curFloor.openings.length - 1; i >= 0; i--) {
+      const o = curFloor.openings[i];
+      const w = wallMap.get(o.wallId);
+      if (!w) continue;
+      const center = pointOnWall(w, o.offset);
+      if (distance(p, center) <= Math.max(0.4, o.width * 0.55)) {
+        return o;
+      }
+    }
+    return null;
+  };
+
+  const hitTestRoom = (p: Point2D): Room | null => {
+    const rooms = propsRef.current.floor.rooms;
+    for (let i = rooms.length - 1; i >= 0; i--) {
+      if (pointInPolygon(p, rooms[i].points)) {
+        return rooms[i];
+      }
+    }
+    return null;
+  };
+
+  const render = () => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const dpr = window.devicePixelRatio || 1;
+    const rect = canvas.getBoundingClientRect();
+    const w = Math.max(1, Math.floor(rect.width));
+    const h = Math.max(1, Math.floor(rect.height));
+
+    if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
+      canvas.width = Math.floor(w * dpr);
+      canvas.height = Math.floor(h * dpr);
+    }
+
+    ctx.save();
+    ctx.scale(dpr, dpr);
+
+    const { floor: curFloor, unit: curUnit, mode: curMode, tool: curTool, selection: curSel } =
+      propsRef.current;
+    const cam = camRef.current;
+
+    // Background
+    ctx.fillStyle = curMode === 'read' ? '#0b1220' : '#0f172a';
+    ctx.fillRect(0, 0, w, h);
+
+    // Grid
+    drawGrid(ctx, w, h, cam, curMode);
+
+    // World transform
+    ctx.save();
+    ctx.translate(w / 2, h / 2);
+    ctx.scale(cam.scale, cam.scale);
+    ctx.translate(-cam.cx, -cam.cy);
+
+    // 1. Rooms
+    for (const room of curFloor.rooms) {
+      const isSelected = curSel?.type === 'room' && curSel.id === room.id;
+      const isHovered = curMode === 'read' && hoveredRoomIdRef.current === room.id;
+      drawRoom2D(ctx, room, curUnit, cam.scale, isSelected, isHovered, curMode);
+    }
+
+    // 2. Furniture
+    for (const item of curFloor.furniture) {
+      const isSelected = curSel?.type === 'furniture' && curSel.id === item.id;
+      drawFurniture2D(ctx, item, cam.scale, isSelected);
+    }
+
+    // 3. Walls
+    const wallMap = new Map(curFloor.walls.map((wl) => [wl.id, wl]));
+    for (const wall of curFloor.walls) {
+      const isSelected = curSel?.type === 'wall' && curSel.id === wall.id;
+      drawWall2D(ctx, wall, curUnit, cam.scale, isSelected, curMode);
+    }
+
+    // 4. Openings (Doors, Windows, Arches)
+    for (const op of curFloor.openings) {
+      const wall = wallMap.get(op.wallId);
+      if (!wall) continue;
+      const isSelected = curSel?.type === 'opening' && curSel.id === op.id;
+      drawOpening2D(ctx, op, wall, cam.scale, isSelected);
+    }
+
+    // 5. Selection handles in Edit mode
+    if (curMode === 'edit' && curSel) {
+      if (curSel.type === 'wall') {
+        const wl = wallMap.get(curSel.id);
+        if (wl) {
+          drawHandle(ctx, wl.x1, wl.y1, cam.scale, '#38bdf8');
+          drawHandle(ctx, wl.x2, wl.y2, cam.scale, '#38bdf8');
+        }
+      } else if (curSel.type === 'room') {
+        const rm = curFloor.rooms.find((r) => r.id === curSel.id);
+        if (rm) {
+          for (const pt of rm.points) {
+            drawHandle(ctx, pt.x, pt.y, cam.scale, '#f59e0b');
+          }
+        }
+      }
+    }
+
+    // 6. Live tool previews
+    const cursor = cursorWorldRef.current;
+    if (curMode === 'edit' && cursor) {
+      if (curTool === 'wall') {
+        const snapped = snapPoint(cursor);
+        drawSnapDot(ctx, snapped, cam.scale);
+        if (wallDrawStartRef.current) {
+          const a = wallDrawStartRef.current;
+          ctx.save();
+          ctx.strokeStyle = '#38bdf8';
+          ctx.lineWidth = 0.16;
+          ctx.lineCap = 'round';
+          ctx.setLineDash([0.18, 0.12]);
+          ctx.beginPath();
+          ctx.moveTo(a.x, a.y);
+          ctx.lineTo(snapped.x, snapped.y);
+          ctx.stroke();
+          ctx.restore();
+          const len = distance(a, snapped);
+          if (len > 0.05) {
+            drawDimensionPill(
+              ctx,
+              (a.x + snapped.x) / 2,
+              (a.y + snapped.y) / 2 - 0.35,
+              formatLength(len, curUnit),
+              cam.scale,
+              '#0284c7',
+            );
+          }
+        }
+      } else if (curTool === 'room' && dragRef.current?.kind === 'draw_room') {
+        const { startWorld, curWorld } = dragRef.current;
+        const minX = Math.min(startWorld.x, curWorld.x);
+        const minY = Math.min(startWorld.y, curWorld.y);
+        const rw = Math.abs(curWorld.x - startWorld.x);
+        const rh = Math.abs(curWorld.y - startWorld.y);
+        ctx.save();
+        ctx.fillStyle = 'rgba(56, 189, 248, 0.2)';
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 2 / cam.scale;
+        ctx.fillRect(minX, minY, rw, rh);
+        ctx.strokeRect(minX, minY, rw, rh);
+        ctx.restore();
+        if (rw > 0.2 && rh > 0.2) {
+          drawDimensionPill(
+            ctx,
+            minX + rw / 2,
+            minY + rh / 2,
+            `${formatLength(rw, curUnit)} × ${formatLength(rh, curUnit)} (${formatArea(rw * rh, curUnit)})`,
+            cam.scale,
+            '#0284c7',
+          );
+        }
+      } else if (curTool === 'door' || curTool === 'window') {
+        const near = findNearestWall(cursor, 0.65);
+        if (near) {
+          const preview: Opening = {
+            id: '_preview',
+            wallId: near.wall.id,
+            kind: curTool,
+            offset: Math.max(0.08, Math.min(0.92, near.t)),
+            width: curTool === 'door' ? 0.9 : 1.4,
+            height: curTool === 'door' ? 2.1 : 1.3,
+            sillHeight: curTool === 'door' ? 0 : 0.9,
+            swing: 'left',
+            flip: false,
+            color: curTool === 'door' ? '#f59e0b' : '#38bdf8',
+          };
+          ctx.save();
+          ctx.globalAlpha = 0.75;
+          drawOpening2D(ctx, preview, near.wall, cam.scale, true);
+          ctx.restore();
+        }
+      } else if (curTool === 'furniture') {
+        const tpl = getFurnitureTemplate(propsRef.current.activeFurnitureKind);
+        const snapped = { x: snapValue(cursor.x, 0.1), y: snapValue(cursor.y, 0.1) };
+        const ghost: FurnitureItem = {
+          id: '_ghost',
+          kind: tpl.kind,
+          label: tpl.label,
+          x: snapped.x,
+          y: snapped.y,
+          width: tpl.width,
+          depth: tpl.depth,
+          height: tpl.height,
+          rotation: furnitureRotRef.current,
+          color: tpl.color,
+        };
+        ctx.save();
+        ctx.globalAlpha = 0.65;
+        drawFurniture2D(ctx, ghost, cam.scale, true);
+        ctx.restore();
+      }
+    }
+
+    // 7. Measurement overlay
+    const activeMeasure =
+      dragRef.current?.kind === 'measure'
+        ? { a: dragRef.current.startWorld, b: dragRef.current.curWorld }
+        : measureResultRef.current;
+    if (activeMeasure && (curTool === 'measure' || dragRef.current?.kind === 'measure')) {
+      const { a, b } = activeMeasure;
+      ctx.save();
+      ctx.strokeStyle = '#f59e0b';
+      ctx.lineWidth = 2.2 / cam.scale;
+      ctx.setLineDash([0.15, 0.1]);
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      drawHandle(ctx, a.x, a.y, cam.scale, '#f59e0b');
+      drawHandle(ctx, b.x, b.y, cam.scale, '#f59e0b');
+      const d = distance(a, b);
+      drawDimensionPill(
+        ctx,
+        (a.x + b.x) / 2,
+        (a.y + b.y) / 2 - 0.35,
+        formatLength(d, curUnit),
+        cam.scale,
+        '#b45309',
+      );
+      ctx.restore();
+    }
+
+    ctx.restore(); // end world transform
+
+    // 8. HUD Scale Bar & North Arrow
+    drawHudOverlays(ctx, w, h, cam.scale, curUnit);
+
+    ctx.restore();
+  };
+
+  // Re-render on prop changes
+  useEffect(() => {
+    render();
+  }, [floor, unit, mode, tool, activeFurnitureKind, selection]);
+
+  // Fit view on initial mount & explicit trigger
+  useEffect(() => {
+    fitView();
+  }, [fitTrigger]);
+
+  // Focus on specific room/point
+  useEffect(() => {
+    if (!focusPoint) return;
+    camRef.current = {
+      ...camRef.current,
+      cx: focusPoint.x,
+      cy: focusPoint.y,
+      scale: Math.max(camRef.current.scale, 58),
+    };
+    render();
+  }, [focusPoint?.seq]);
+
+  // Reset tool transient state when tool or mode changes
+  useEffect(() => {
+    wallDrawStartRef.current = null;
+    dragRef.current = null;
+    if (tool !== 'measure') measureResultRef.current = null;
+    render();
+  }, [tool, mode]);
+
+  // ResizeObserver & keyboard shortcuts (Space pan, Escape cancel, R rotate)
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    const ro = new ResizeObserver(() => render());
+    ro.observe(container);
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) {
+        return;
+      }
+      if (e.code === 'Space') {
+        spaceDownRef.current = true;
+      } else if (e.key === 'Escape') {
+        wallDrawStartRef.current = null;
+        dragRef.current = null;
+        measureResultRef.current = null;
+        render();
+      } else if ((e.key === 'r' || e.key === 'R') && propsRef.current.mode === 'edit') {
+        if (propsRef.current.tool === 'furniture') {
+          furnitureRotRef.current = (furnitureRotRef.current + Math.PI / 4) % (Math.PI * 2);
+          render();
+        } else if (propsRef.current.selection?.type === 'furniture') {
+          const targetId = propsRef.current.selection.id;
+          propsRef.current.onChangeFloor(
+            (fl) => ({
+              ...fl,
+              furniture: fl.furniture.map((f) =>
+                f.id === targetId ? { ...f, rotation: (f.rotation + Math.PI / 4) % (Math.PI * 2) } : f,
+              ),
+            }),
+            true,
+          );
+        }
+      }
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') spaceDownRef.current = false;
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+    };
+  }, []);
+
+  // Pointer handlers
+  const getLocalCoords = (e: PointerEvent | WheelEvent): { sx: number; sy: number; w: number; h: number } => {
+    const canvas = canvasRef.current!;
+    const rect = canvas.getBoundingClientRect();
+    return {
+      sx: e.clientX - rect.left,
+      sy: e.clientY - rect.top,
+      w: rect.width,
+      h: rect.height,
+    };
+  };
+
+  const handlePointerDown = (e: PointerEvent) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    canvas.setPointerCapture(e.pointerId);
+    const { sx, sy, w, h } = getLocalCoords(e);
+    const world = screenToWorld(sx, sy, w, h);
+    const { floor: curFloor, mode: curMode, tool: curTool, selection: curSel } = propsRef.current;
+
+    // Right click cancels wall chain
+    if (e.button === 2) {
+      wallDrawStartRef.current = null;
+      render();
+      return;
+    }
+
+    // Middle click or Space+Left click -> Pan
+    if (e.button === 1 || spaceDownRef.current) {
+      dragRef.current = { kind: 'pan', startScreen: { x: sx, y: sy }, startCam: { ...camRef.current } };
+      return;
+    }
+
+    // Read mode: click room to inspect, drag to pan
+    if (curMode === 'read') {
+      const rm = hitTestRoom(world);
+      if (rm) {
+        onSelect({ type: 'room', id: rm.id });
+      } else {
+        onSelect(null);
+      }
+      dragRef.current = { kind: 'pan', startScreen: { x: sx, y: sy }, startCam: { ...camRef.current } };
+      return;
+    }
+
+    // Edit mode tools
+    if (curTool === 'measure') {
+      const pt = snapPoint(world);
+      dragRef.current = { kind: 'measure', startWorld: pt, curWorld: pt };
+      measureResultRef.current = null;
+      render();
+      return;
+    }
+
+    if (curTool === 'wall') {
+      const snapped = snapPoint(world);
+      if (!wallDrawStartRef.current) {
+        wallDrawStartRef.current = snapped;
+      } else {
+        const start = wallDrawStartRef.current;
+        if (distance(start, snapped) >= 0.2) {
+          const newWall: Wall = {
+            id: createId('wall'),
+            x1: start.x,
+            y1: start.y,
+            x2: snapped.x,
+            y2: snapped.y,
+            thickness: 0.16,
+            color: '#f1f5f9',
+          };
+          onChangeFloor((fl) => ({ ...fl, walls: [...fl.walls, newWall] }), true);
+          onSelect({ type: 'wall', id: newWall.id });
+          wallDrawStartRef.current = snapped; // continue chain
+        }
+      }
+      render();
+      return;
+    }
+
+    if (curTool === 'room') {
+      const snapped = snapPoint(world);
+      dragRef.current = { kind: 'draw_room', startWorld: snapped, curWorld: snapped };
+      render();
+      return;
+    }
+
+    if (curTool === 'door' || curTool === 'window') {
+      const near = findNearestWall(world, 0.65);
+      if (near) {
+        const wLen = wallLength(near.wall);
+        const defaultWidth = curTool === 'door' ? Math.min(0.9, wLen * 0.7) : Math.min(1.4, wLen * 0.7);
+        const newOp: Opening = {
+          id: createId(curTool),
+          wallId: near.wall.id,
+          kind: curTool,
+          offset: Math.max(0.1, Math.min(0.9, near.t)),
+          width: Math.max(0.45, Number(defaultWidth.toFixed(2))),
+          height: curTool === 'door' ? 2.1 : 1.3,
+          sillHeight: curTool === 'door' ? 0 : 0.9,
+          swing: 'left',
+          flip: false,
+          color: curTool === 'door' ? '#92400e' : '#38bdf8',
+        };
+        onChangeFloor((fl) => ({ ...fl, openings: [...fl.openings, newOp] }), true);
+        onSelect({ type: 'opening', id: newOp.id });
+      }
+      return;
+    }
+
+    if (curTool === 'furniture') {
+      const tpl = getFurnitureTemplate(propsRef.current.activeFurnitureKind);
+      const snapped = { x: snapValue(world.x, 0.1), y: snapValue(world.y, 0.1) };
+      const item: FurnitureItem = {
+        id: createId('furn'),
+        kind: tpl.kind,
+        label: tpl.label,
+        x: snapped.x,
+        y: snapped.y,
+        width: tpl.width,
+        depth: tpl.depth,
+        height: tpl.height,
+        rotation: furnitureRotRef.current,
+        color: tpl.color,
+      };
+      onChangeFloor((fl) => ({ ...fl, furniture: [...fl.furniture, item] }), true);
+      onSelect({ type: 'furniture', id: item.id });
+      return;
+    }
+
+    // SELECT tool
+    // 1. Check handles of currently selected wall or room first
+    const handleRadius = 14 / camRef.current.scale;
+    if (curSel?.type === 'wall') {
+      const wl = curFloor.walls.find((x) => x.id === curSel.id);
+      if (wl) {
+        if (distance(world, { x: wl.x1, y: wl.y1 }) <= handleRadius) {
+          dragRef.current = { kind: 'wall_end', wallId: wl.id, end: 1 };
+          return;
+        }
+        if (distance(world, { x: wl.x2, y: wl.y2 }) <= handleRadius) {
+          dragRef.current = { kind: 'wall_end', wallId: wl.id, end: 2 };
+          return;
+        }
+      }
+    } else if (curSel?.type === 'room') {
+      const rm = curFloor.rooms.find((r) => r.id === curSel.id);
+      if (rm) {
+        for (let i = 0; i < rm.points.length; i++) {
+          if (distance(world, rm.points[i]) <= handleRadius) {
+            dragRef.current = { kind: 'room_vertex', roomId: rm.id, vertexIdx: i };
+            return;
+          }
+        }
+      }
+    }
+
+    // 2. Openings
+    const op = hitTestOpening(world);
+    if (op) {
+      onSelect({ type: 'opening', id: op.id });
+      dragRef.current = { kind: 'opening_slide', openingId: op.id, wallId: op.wallId };
+      return;
+    }
+
+    // 3. Furniture
+    const furn = hitTestFurniture(world);
+    if (furn) {
+      onSelect({ type: 'furniture', id: furn.id });
+      dragRef.current = {
+        kind: 'furniture_move',
+        itemId: furn.id,
+        offset: { x: world.x - furn.x, y: world.y - furn.y },
+      };
+      return;
+    }
+
+    // 4. Walls
+    const nearWall = findNearestWall(world, 0.25);
+    if (nearWall) {
+      onSelect({ type: 'wall', id: nearWall.wall.id });
+      dragRef.current = {
+        kind: 'wall_move',
+        wallId: nearWall.wall.id,
+        startWorld: world,
+        origWall: { ...nearWall.wall },
+      };
+      return;
+    }
+
+    // 5. Rooms
+    const rm = hitTestRoom(world);
+    if (rm) {
+      onSelect({ type: 'room', id: rm.id });
+      dragRef.current = {
+        kind: 'room_move',
+        roomId: rm.id,
+        startWorld: world,
+        origPoints: rm.points.map((pt) => ({ ...pt })),
+      };
+      return;
+    }
+
+    // Empty space -> clear selection & pan
+    onSelect(null);
+    dragRef.current = { kind: 'pan', startScreen: { x: sx, y: sy }, startCam: { ...camRef.current } };
+  };
+
+  const handlePointerMove = (e: PointerEvent) => {
+    const { sx, sy, w, h } = getLocalCoords(e);
+    const world = screenToWorld(sx, sy, w, h);
+    cursorWorldRef.current = world;
+
+    const drag = dragRef.current;
+    if (!drag) {
+      if (propsRef.current.mode === 'read') {
+        const rm = hitTestRoom(world);
+        const nextHover = rm?.id ?? null;
+        if (nextHover !== hoveredRoomIdRef.current) {
+          hoveredRoomIdRef.current = nextHover;
+          render();
+        }
+      } else {
+        render();
+      }
+      return;
+    }
+
+    if (drag.kind === 'pan') {
+      const dx = (sx - drag.startScreen.x) / drag.startCam.scale;
+      const dy = (sy - drag.startScreen.y) / drag.startCam.scale;
+      camRef.current = {
+        ...drag.startCam,
+        cx: drag.startCam.cx - dx,
+        cy: drag.startCam.cy - dy,
+      };
+      render();
+      return;
+    }
+
+    if (drag.kind === 'draw_room') {
+      drag.curWorld = snapPoint(world);
+      render();
+      return;
+    }
+
+    if (drag.kind === 'measure') {
+      drag.curWorld = snapPoint(world);
+      render();
+      return;
+    }
+
+    if (drag.kind === 'wall_end') {
+      const snapped = snapPoint(world, drag.wallId);
+      onChangeFloor(
+        (fl) => ({
+          ...fl,
+          walls: fl.walls.map((wl) => {
+            if (wl.id !== drag.wallId) return wl;
+            const nx1 = drag.end === 1 ? snapped.x : wl.x1;
+            const ny1 = drag.end === 1 ? snapped.y : wl.y1;
+            const nx2 = drag.end === 2 ? snapped.x : wl.x2;
+            const ny2 = drag.end === 2 ? snapped.y : wl.y2;
+            if (Math.hypot(nx2 - nx1, ny2 - ny1) < 0.2) return wl;
+            return { ...wl, x1: nx1, y1: ny1, x2: nx2, y2: ny2 };
+          }),
+        }),
+        false,
+      );
+      return;
+    }
+
+    if (drag.kind === 'wall_move') {
+      const dx = snapValue(world.x - drag.startWorld.x, GRID_STEP);
+      const dy = snapValue(world.y - drag.startWorld.y, GRID_STEP);
+      onChangeFloor(
+        (fl) => ({
+          ...fl,
+          walls: fl.walls.map((wl) =>
+            wl.id === drag.wallId
+              ? {
+                  ...wl,
+                  x1: drag.origWall.x1 + dx,
+                  y1: drag.origWall.y1 + dy,
+                  x2: drag.origWall.x2 + dx,
+                  y2: drag.origWall.y2 + dy,
+                }
+              : wl,
+          ),
+        }),
+        false,
+      );
+      return;
+    }
+
+    if (drag.kind === 'furniture_move') {
+      const nx = snapValue(world.x - drag.offset.x, 0.1);
+      const ny = snapValue(world.y - drag.offset.y, 0.1);
+      onChangeFloor(
+        (fl) => ({
+          ...fl,
+          furniture: fl.furniture.map((f) => (f.id === drag.itemId ? { ...f, x: nx, y: ny } : f)),
+        }),
+        false,
+      );
+      return;
+    }
+
+    if (drag.kind === 'opening_slide') {
+      const wl = propsRef.current.floor.walls.find((x) => x.id === drag.wallId);
+      if (!wl) return;
+      const proj = projectPointToSegment(world, { x: wl.x1, y: wl.y1 }, { x: wl.x2, y: wl.y2 });
+      const clampedT = Math.max(0.06, Math.min(0.94, proj.t));
+      onChangeFloor(
+        (fl) => ({
+          ...fl,
+          openings: fl.openings.map((o) =>
+            o.id === drag.openingId ? { ...o, offset: Number(clampedT.toFixed(3)) } : o,
+          ),
+        }),
+        false,
+      );
+      return;
+    }
+
+    if (drag.kind === 'room_vertex') {
+      const snapped = snapPoint(world);
+      onChangeFloor(
+        (fl) => ({
+          ...fl,
+          rooms: fl.rooms.map((r) =>
+            r.id === drag.roomId
+              ? {
+                  ...r,
+                  points: r.points.map((pt, idx) => (idx === drag.vertexIdx ? snapped : pt)),
+                }
+              : r,
+          ),
+        }),
+        false,
+      );
+      return;
+    }
+
+    if (drag.kind === 'room_move') {
+      const dx = snapValue(world.x - drag.startWorld.x, GRID_STEP);
+      const dy = snapValue(world.y - drag.startWorld.y, GRID_STEP);
+      onChangeFloor(
+        (fl) => ({
+          ...fl,
+          rooms: fl.rooms.map((r) =>
+            r.id === drag.roomId
+              ? {
+                  ...r,
+                  points: drag.origPoints.map((pt) => ({ x: pt.x + dx, y: pt.y + dy })),
+                }
+              : r,
+          ),
+        }),
+        false,
+      );
+    }
+  };
+
+  const handlePointerUp = () => {
+    const drag = dragRef.current;
+    dragRef.current = null;
+    if (!drag) return;
+
+    if (drag.kind === 'draw_room') {
+      const minX = Math.min(drag.startWorld.x, drag.curWorld.x);
+      const minY = Math.min(drag.startWorld.y, drag.curWorld.y);
+      const maxX = Math.max(drag.startWorld.x, drag.curWorld.x);
+      const maxY = Math.max(drag.startWorld.y, drag.curWorld.y);
+      if (maxX - minX >= 0.5 && maxY - minY >= 0.5) {
+        const roomId = createId('room');
+        const newRoom: Room = {
+          id: roomId,
+          name: `Room ${propsRef.current.floor.rooms.length + 1}`,
+          category: 'other',
+          points: [
+            { x: minX, y: minY },
+            { x: maxX, y: minY },
+            { x: maxX, y: maxY },
+            { x: minX, y: maxY },
+          ],
+          floorColor: '#dfd3c3',
+          notes: '',
+        };
+        const candidateEdges: Array<[Point2D, Point2D]> = [
+          [{ x: minX, y: minY }, { x: maxX, y: minY }],
+          [{ x: maxX, y: minY }, { x: maxX, y: maxY }],
+          [{ x: maxX, y: maxY }, { x: minX, y: maxY }],
+          [{ x: minX, y: maxY }, { x: minX, y: minY }],
+        ];
+        onChangeFloor((fl) => {
+          const addedWalls: Wall[] = [];
+          for (const [a, b] of candidateEdges) {
+            const exists = fl.walls.some(
+              (w) =>
+                (distance({ x: w.x1, y: w.y1 }, a) < 0.05 && distance({ x: w.x2, y: w.y2 }, b) < 0.05) ||
+                (distance({ x: w.x1, y: w.y1 }, b) < 0.05 && distance({ x: w.x2, y: w.y2 }, a) < 0.05),
+            );
+            if (!exists) {
+              addedWalls.push({
+                id: createId('wall'),
+                x1: a.x,
+                y1: a.y,
+                x2: b.x,
+                y2: b.y,
+                thickness: 0.16,
+                color: '#f1f5f9',
+              });
+            }
+          }
+          return {
+            ...fl,
+            walls: [...fl.walls, ...addedWalls],
+            rooms: [...fl.rooms, newRoom],
+          };
+        }, true);
+        onSelect({ type: 'room', id: roomId });
+      }
+      render();
+      return;
+    }
+
+    if (drag.kind === 'measure') {
+      if (distance(drag.startWorld, drag.curWorld) > 0.05) {
+        measureResultRef.current = { a: drag.startWorld, b: drag.curWorld };
+      }
+      render();
+      return;
+    }
+
+    // Record history snapshot after drag-edits complete
+    if (
+      drag.kind === 'wall_end' ||
+      drag.kind === 'wall_move' ||
+      drag.kind === 'furniture_move' ||
+      drag.kind === 'opening_slide' ||
+      drag.kind === 'room_vertex' ||
+      drag.kind === 'room_move'
+    ) {
+      onChangeFloor((fl) => ({ ...fl }), true);
+    }
+  };
+
+  const handleWheel = (e: WheelEvent) => {
+    e.preventDefault();
+    const { sx, sy, w, h } = getLocalCoords(e);
+    const before = screenToWorld(sx, sy, w, h);
+    const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+    const nextScale = Math.max(12, Math.min(240, camRef.current.scale * factor));
+    camRef.current = {
+      ...camRef.current,
+      scale: nextScale,
+    };
+    const after = screenToWorld(sx, sy, w, h);
+    camRef.current.cx += before.x - after.x;
+    camRef.current.cy += before.y - after.y;
+    render();
+  };
+
+  const cursorStyle =
+    mode === 'read'
+      ? 'grab'
+      : tool === 'select'
+        ? 'default'
+        : 'crosshair';
+
+  return (
+    <div ref={containerRef} class="viewport-canvas-wrap">
+      <canvas
+        ref={canvasRef}
+        class="viewport-canvas"
+        style={{ cursor: cursorStyle }}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onWheel={handleWheel}
+        onContextMenu={(e) => e.preventDefault()}
+      />
+      <div class="viewport-badge">
+        <span>2D Blueprint</span>
+        {mode === 'edit' && tool === 'wall' && <span class="badge-hint">Click to chain walls · Right-click/Esc to stop</span>}
+        {mode === 'edit' && tool === 'room' && <span class="badge-hint">Drag rectangle to create room + walls</span>}
+        {mode === 'edit' && (tool === 'door' || tool === 'window') && <span class="badge-hint">Click on any wall to insert</span>}
+        {mode === 'edit' && tool === 'furniture' && <span class="badge-hint">Click to place · Press R to rotate</span>}
+        {mode === 'edit' && tool === 'measure' && <span class="badge-hint">Drag between two points</span>}
+      </div>
+    </div>
+  );
+}
+
+/* ==================== 2D Canvas Drawing Helpers ==================== */
+
+function drawGrid(ctx: CanvasRenderingContext2D, w: number, h: number, cam: Camera2D, mode: AppMode) {
+  const minX = cam.cx - w / (2 * cam.scale);
+  const maxX = cam.cx + w / (2 * cam.scale);
+  const minY = cam.cy - h / (2 * cam.scale);
+  const maxY = cam.cy + h / (2 * cam.scale);
+
+  const showSubGrid = mode === 'edit' && cam.scale >= 28;
+  const step = showSubGrid ? 0.5 : 1;
+
+  const startX = Math.floor(minX / step) * step;
+  const startY = Math.floor(minY / step) * step;
+
+  for (let x = startX; x <= maxX; x += step) {
+    const sx = (x - cam.cx) * cam.scale + w / 2;
+    const isMajor = Math.abs(Math.round(x) - x) < 1e-4;
+    ctx.strokeStyle = isMajor
+      ? mode === 'read'
+        ? 'rgba(148, 163, 184, 0.08)'
+        : 'rgba(148, 163, 184, 0.16)'
+      : 'rgba(148, 163, 184, 0.06)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(sx, 0);
+    ctx.lineTo(sx, h);
+    ctx.stroke();
+  }
+
+  for (let y = startY; y <= maxY; y += step) {
+    const sy = (y - cam.cy) * cam.scale + h / 2;
+    const isMajor = Math.abs(Math.round(y) - y) < 1e-4;
+    ctx.strokeStyle = isMajor
+      ? mode === 'read'
+        ? 'rgba(148, 163, 184, 0.08)'
+        : 'rgba(148, 163, 184, 0.16)'
+      : 'rgba(148, 163, 184, 0.06)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, sy);
+    ctx.lineTo(w, sy);
+    ctx.stroke();
+  }
+}
+
+function drawRoom2D(
+  ctx: CanvasRenderingContext2D,
+  room: Room,
+  unit: UnitSystem,
+  scale: number,
+  isSelected: boolean,
+  isHovered: boolean,
+  mode: AppMode,
+) {
+  if (room.points.length < 3) return;
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(room.points[0].x, room.points[0].y);
+  for (let i = 1; i < room.points.length; i++) {
+    ctx.lineTo(room.points[i].x, room.points[i].y);
+  }
+  ctx.closePath();
+
+  ctx.fillStyle = room.floorColor;
+  ctx.globalAlpha = isSelected ? 0.58 : isHovered ? 0.5 : 0.36;
+  ctx.fill();
+
+  ctx.globalAlpha = 1;
+  if (isSelected) {
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 2.4 / scale;
+    ctx.stroke();
+  } else if (isHovered) {
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.65)';
+    ctx.lineWidth = 1.6 / scale;
+    ctx.stroke();
+  }
+
+  // Room label & area
+  const c = polygonCentroid(room.points);
+  const area = polygonArea(room.points);
+  const fontSize = Math.max(9, Math.min(14, scale * 0.26)) / scale;
+  ctx.font = `600 ${fontSize}px system-ui, -apple-system, sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillText(room.name, c.x, c.y - fontSize * 0.48);
+
+  const subSize = fontSize * 0.78;
+  ctx.font = `500 ${subSize}px ui-monospace, SFMono-Regular, monospace`;
+  ctx.fillStyle = mode === 'read' && isSelected ? '#7dd3fc' : '#cbd5e1';
+  ctx.fillText(formatArea(area, unit), c.x, c.y + fontSize * 0.65);
+
+  ctx.restore();
+}
+
+function drawWall2D(
+  ctx: CanvasRenderingContext2D,
+  wall: Wall,
+  unit: UnitSystem,
+  scale: number,
+  isSelected: boolean,
+  mode: AppMode,
+) {
+  ctx.save();
+  ctx.strokeStyle = isSelected ? '#38bdf8' : wall.color;
+  ctx.lineWidth = wall.thickness;
+  ctx.lineCap = 'square';
+  ctx.beginPath();
+  ctx.moveTo(wall.x1, wall.y1);
+  ctx.lineTo(wall.x2, wall.y2);
+  ctx.stroke();
+
+  // Subtle dark architectural outline for contrast
+  ctx.strokeStyle = isSelected ? '#0284c7' : '#334155';
+  ctx.lineWidth = Math.max(0.015, 1 / scale);
+  ctx.stroke();
+
+  // Dimension label on selected wall in edit mode
+  if (isSelected && mode === 'edit') {
+    const len = wallLength(wall);
+    const mx = (wall.x1 + wall.x2) / 2;
+    const my = (wall.y1 + wall.y2) / 2;
+    const ang = wallAngle(wall);
+    const nx = -Math.sin(ang) * (wall.thickness / 2 + 0.35);
+    const ny = Math.cos(ang) * (wall.thickness / 2 + 0.35);
+    drawDimensionPill(ctx, mx + nx, my + ny, formatLength(len, unit), scale, '#0284c7');
+  }
+  ctx.restore();
+}
+
+function drawOpening2D(
+  ctx: CanvasRenderingContext2D,
+  op: Opening,
+  wall: Wall,
+  scale: number,
+  isSelected: boolean,
+) {
+  const len = wallLength(wall);
+  if (len < 0.05) return;
+  const ang = wallAngle(wall);
+  const center = pointOnWall(wall, op.offset);
+  const w = Math.min(op.width, len * 0.92);
+  const thick = wall.thickness;
+
+  ctx.save();
+  ctx.translate(center.x, center.y);
+  ctx.rotate(ang);
+
+  // Clear wall gap
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(-w / 2, -thick / 2 - 0.02, w, thick + 0.04);
+
+  if (op.kind === 'door') {
+    const dir = op.flip ? -1 : 1;
+    const hingeX = op.swing === 'left' ? -w / 2 : w / 2;
+    const leafSign = op.swing === 'left' ? 1 : -1;
+
+    // Swing arc
+    ctx.strokeStyle = isSelected ? '#38bdf8' : 'rgba(248, 250, 252, 0.45)';
+    ctx.lineWidth = 1.3 / scale;
+    ctx.setLineDash([0.08, 0.06]);
+    ctx.beginPath();
+    if (op.swing === 'left') {
+      ctx.arc(hingeX, 0, w, dir > 0 ? 0 : -Math.PI / 2, dir > 0 ? Math.PI / 2 : 0);
+    } else {
+      ctx.arc(hingeX, 0, w, dir > 0 ? Math.PI / 2 : Math.PI, dir > 0 ? Math.PI : Math.PI * 1.5);
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Door panel
+    ctx.strokeStyle = isSelected ? '#38bdf8' : '#f59e0b';
+    ctx.lineWidth = Math.max(0.05, 3 / scale);
+    ctx.beginPath();
+    ctx.moveTo(hingeX, 0);
+    ctx.lineTo(hingeX, dir * w);
+    ctx.stroke();
+
+    // Door jambs
+    ctx.fillStyle = isSelected ? '#38bdf8' : op.color;
+    ctx.fillRect(-w / 2 - 0.03, -thick / 2, 0.06, thick);
+    ctx.fillRect(w / 2 - 0.03, -thick / 2, 0.06, thick);
+    void leafSign;
+  } else if (op.kind === 'window') {
+    // Window frame & double glass lines
+    ctx.strokeStyle = isSelected ? '#7dd3fc' : '#38bdf8';
+    ctx.lineWidth = 2.2 / scale;
+    ctx.strokeRect(-w / 2, -thick * 0.36, w, thick * 0.72);
+
+    ctx.beginPath();
+    ctx.moveTo(-w / 2, 0);
+    ctx.lineTo(w / 2, 0);
+    ctx.stroke();
+  } else {
+    // Archway
+    ctx.strokeStyle = isSelected ? '#38bdf8' : '#94a3b8';
+    ctx.lineWidth = 1.4 / scale;
+    ctx.setLineDash([0.1, 0.08]);
+    ctx.beginPath();
+    ctx.moveTo(-w / 2, 0);
+    ctx.lineTo(w / 2, 0);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  ctx.restore();
+}
+
+function drawFurniture2D(
+  ctx: CanvasRenderingContext2D,
+  item: FurnitureItem,
+  scale: number,
+  isSelected: boolean,
+) {
+  ctx.save();
+  ctx.translate(item.x, item.y);
+  ctx.rotate(item.rotation);
+
+  const hw = item.width / 2;
+  const hd = item.depth / 2;
+  const strokeW = (isSelected ? 2.4 : 1.2) / scale;
+
+  ctx.fillStyle = item.color;
+  ctx.globalAlpha = 0.85;
+  ctx.strokeStyle = isSelected ? '#38bdf8' : '#0f172a';
+  ctx.lineWidth = strokeW;
+
+  if (item.kind === 'plant') {
+    ctx.beginPath();
+    ctx.arc(0, 0, Math.min(hw, hd), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#15803d';
+    ctx.beginPath();
+    ctx.arc(0, 0, Math.min(hw, hd) * 0.55, 0, Math.PI * 2);
+    ctx.fill();
+  } else {
+    ctx.fillRect(-hw, -hd, item.width, item.depth);
+    ctx.strokeRect(-hw, -hd, item.width, item.depth);
+
+    // Architectural furniture inner detail
+    ctx.globalAlpha = 0.65;
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 1 / scale;
+
+    if (item.kind === 'bed') {
+      // Pillows & blanket fold
+      const pw = item.width * 0.38;
+      const pd = item.depth * 0.18;
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillRect(-hw + item.width * 0.08, -hd + 0.12, pw, pd);
+      ctx.fillRect(hw - item.width * 0.08 - pw, -hd + 0.12, pw, pd);
+      ctx.beginPath();
+      ctx.moveTo(-hw, -hd + item.depth * 0.36);
+      ctx.lineTo(hw, -hd + item.depth * 0.36);
+      ctx.stroke();
+    } else if (item.kind === 'sofa') {
+      // Backrest & armrests
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.25)';
+      ctx.fillRect(-hw, -hd, item.width, item.depth * 0.24);
+      ctx.fillRect(-hw, -hd, item.width * 0.1, item.depth);
+      ctx.fillRect(hw - item.width * 0.1, -hd, item.width * 0.1, item.depth);
+    } else if (item.kind === 'stairs') {
+      const steps = Math.max(5, Math.round(item.depth / 0.28));
+      for (let i = 1; i < steps; i++) {
+        const sy = -hd + (i / steps) * item.depth;
+        ctx.beginPath();
+        ctx.moveTo(-hw, sy);
+        ctx.lineTo(hw, sy);
+        ctx.stroke();
+      }
+      // Up arrow
+      ctx.strokeStyle = '#f8fafc';
+      ctx.beginPath();
+      ctx.moveTo(0, hd * 0.7);
+      ctx.lineTo(0, -hd * 0.7);
+      ctx.lineTo(-hw * 0.35, -hd * 0.45);
+      ctx.moveTo(0, -hd * 0.7);
+      ctx.lineTo(hw * 0.35, -hd * 0.45);
+      ctx.stroke();
+    } else if (item.kind === 'bathtub') {
+      ctx.strokeRect(-hw + 0.1, -hd + 0.1, item.width - 0.2, item.depth - 0.2);
+    } else if (item.kind === 'kitchen_counter') {
+      // Sink basin & burner dots
+      ctx.strokeRect(-hw + 0.15, -hd + 0.12, Math.min(0.55, item.width * 0.25), item.depth - 0.24);
+    }
+  }
+
+  // Selection highlight frame
+  if (isSelected) {
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 2 / scale;
+    ctx.strokeRect(-hw - 0.05, -hd - 0.05, item.width + 0.1, item.depth + 0.1);
+  }
+
+  ctx.restore();
+}
+
+function drawHandle(ctx: CanvasRenderingContext2D, x: number, y: number, scale: number, color: string) {
+  ctx.save();
+  ctx.fillStyle = color;
+  ctx.strokeStyle = '#0f172a';
+  ctx.lineWidth = 1.6 / scale;
+  ctx.beginPath();
+  ctx.arc(x, y, 6 / scale, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawSnapDot(ctx: CanvasRenderingContext2D, p: Point2D, scale: number) {
+  ctx.save();
+  ctx.strokeStyle = '#38bdf8';
+  ctx.lineWidth = 1.8 / scale;
+  ctx.beginPath();
+  ctx.arc(p.x, p.y, 5 / scale, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawDimensionPill(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  text: string,
+  scale: number,
+  bgColor: string,
+) {
+  ctx.save();
+  const fontSize = 11 / scale;
+  ctx.font = `600 ${fontSize}px ui-monospace, SFMono-Regular, monospace`;
+  const metrics = ctx.measureText(text);
+  const padX = 6 / scale;
+  const padY = 3 / scale;
+  const bw = metrics.width + padX * 2;
+  const bh = fontSize + padY * 2;
+
+  ctx.fillStyle = bgColor;
+  ctx.beginPath();
+  ctx.roundRect(x - bw / 2, y - bh / 2, bw, bh, 4 / scale);
+  ctx.fill();
+
+  ctx.fillStyle = '#ffffff';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, x, y);
+  ctx.restore();
+}
+
+function drawHudOverlays(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  scale: number,
+  unit: UnitSystem,
+) {
+  // Scale bar (bottom-left)
+  const targetPx = 90;
+  const rawMeters = targetPx / scale;
+  const niceSteps = [0.5, 1, 2, 5, 10, 20];
+  let barMeters = niceSteps[0];
+  for (const s of niceSteps) {
+    if (s <= rawMeters * 1.4) barMeters = s;
+  }
+  const barPx = barMeters * scale;
+
+  ctx.save();
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+  ctx.beginPath();
+  ctx.roundRect(14, h - 42, Math.max(96, barPx + 24), 28, 6);
+  ctx.fill();
+
+  ctx.strokeStyle = '#94a3b8';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(24, h - 22);
+  ctx.lineTo(24 + barPx, h - 22);
+  ctx.moveTo(24, h - 27);
+  ctx.lineTo(24, h - 19);
+  ctx.moveTo(24 + barPx, h - 27);
+  ctx.lineTo(24 + barPx, h - 19);
+  ctx.stroke();
+
+  ctx.fillStyle = '#e2e8f0';
+  ctx.font = '600 11px ui-monospace, SFMono-Regular, monospace';
+  ctx.textAlign = 'left';
+  ctx.fillText(formatLength(barMeters, unit), 24, h - 30);
+
+  // North indicator (bottom-right)
+  const nx = w - 34;
+  const ny = h - 34;
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+  ctx.beginPath();
+  ctx.arc(nx, ny, 18, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  ctx.fillStyle = '#38bdf8';
+  ctx.beginPath();
+  ctx.moveTo(nx, ny - 11);
+  ctx.lineTo(nx + 4.5, ny + 3);
+  ctx.lineTo(nx, ny);
+  ctx.lineTo(nx - 4.5, ny + 3);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = '700 9px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('N', nx, ny + 13);
+
+  ctx.restore();
+}

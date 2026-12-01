@@ -1,0 +1,24 @@
+{
+  "name": "house-map-3d",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Lightweight 100% client-side 2D & 3D interactive house floor plan editor and viewer",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "jspdf": "^4.2.1",
+    "preact": "^10.26.4",
+    "three": "^0.174.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.174.0",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.2",
+    "vitest": "^3.0.9"
+  }
+}
