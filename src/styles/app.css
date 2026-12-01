@@ -573,6 +573,172 @@ button {
   color: #ffffff;
 }
 
+.pill-btn.tour-cta {
+  background: rgba(56, 189, 248, 0.16);
+  color: #7dd3fc;
+}
+
+.pill-btn.tour-cta:hover {
+  background: var(--accent-strong);
+  color: #ffffff;
+}
+
+.btn-ai {
+  border-radius: 6px;
+  border: 1px solid rgba(168, 85, 247, 0.55);
+  background: linear-gradient(135deg, rgba(147, 51, 234, 0.35), rgba(14, 165, 233, 0.35));
+  color: #f3e8ff;
+  padding: 6px 10px;
+  font-weight: 700;
+  font-size: 12px;
+  white-space: nowrap;
+  transition: filter 0.14s, border-color 0.14s;
+}
+
+.btn-ai:hover {
+  filter: brightness(1.18);
+  border-color: #c084fc;
+}
+
+/* Auto 3D Tour Overlay HUD */
+.tour-hud {
+  position: absolute;
+  top: 46px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(440px, calc(100% - 28px));
+  background: rgba(15, 23, 42, 0.9);
+  backdrop-filter: blur(10px);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  border-radius: 10px;
+  padding: 10px 12px;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  z-index: 15;
+}
+
+.tour-hud-eyebrow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--accent);
+}
+
+.tour-paused-pill {
+  background: rgba(245, 158, 11, 0.2);
+  color: #fcd34d;
+  padding: 1px 6px;
+  border-radius: 99px;
+}
+
+.tour-hud-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text-0);
+  margin-top: 2px;
+}
+
+.tour-hud-sub {
+  font-size: 12px;
+  color: var(--text-1);
+}
+
+.tour-hud-notes {
+  font-size: 11.5px;
+  color: var(--text-2);
+  margin-top: 2px;
+  line-height: 1.35;
+}
+
+.tour-hud-controls {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  border-top: 1px solid var(--border);
+  padding-top: 6px;
+}
+
+/* AI Modal Additions */
+.modal-wide {
+  width: min(640px, 94vw);
+  overflow-y: auto;
+}
+
+.modal-tabs {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+}
+
+.ai-tab-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.form-grid-2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.chip-btn {
+  border: 1px solid var(--border);
+  background: var(--bg-0);
+  color: var(--text-2);
+  border-radius: 99px;
+  padding: 3px 9px;
+  font-size: 11px;
+}
+
+.chip-btn:hover {
+  border-color: var(--accent);
+  color: var(--text-0);
+}
+
+.checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.code-textarea {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.modal-footer-row {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.inline-error {
+  background: rgba(239, 68, 68, 0.14);
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  color: #fecaca;
+  padding: 8px 10px;
+  border-radius: 7px;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
 /* ==================== Right Inspector ==================== */
 .inspector-panel {
   width: 248px;

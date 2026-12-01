@@ -18,6 +18,18 @@ import {
   saveActiveProject,
   type SavedProjectSummary,
 } from './core/storage';
+import {
+  beginTransaction,
+  canRedo,
+  canUndo,
+  commitEdit,
+  createHistoryState,
+  endTransaction,
+  redoHistory,
+  undoHistory,
+  updateInTransaction,
+  type HistoryState,
+} from './core/history';
 import { HouseParseError, MAX_IMPORT_BYTES, parseHouseProject } from './core/parser';
 import { createId, formatArea, polygonArea, polygonCentroid, totalFloorArea } from './core/geometry';
 import { FURNITURE_CATALOG } from './core/catalog';
@@ -28,14 +40,18 @@ import { Canvas2D } from './components/Canvas2D';
 import { Viewport3D, type Viewport3DHandle } from './components/Viewport3D';
 import { Inspector } from './components/Inspector';
 import { ProjectsModal } from './components/ProjectsModal';
-
-const MAX_HISTORY = 45;
+import { AiGenerateModal } from './components/AiGenerateModal';
 
 export function App() {
   const initialMode: AppMode =
     new URLSearchParams(window.location.search).get('mode') === 'read' ? 'read' : 'edit';
 
-  const [project, setProject] = useState<HouseProject>(() => loadActiveProject() ?? createSampleHouse());
+  // Single atomic Undo/Redo history state — zero lost edits or ref/state drift
+  const [history, setHistory] = useState<HistoryState>(() =>
+    createHistoryState(loadActiveProject() ?? createSampleHouse()),
+  );
+  const project = history.present;
+
   const [activeFloorId, setActiveFloorId] = useState<string>(() => project.floors[0].id);
   const [mode, setMode] = useState<AppMode>(initialMode);
   const [viewLayout, setViewLayout] = useState<ViewLayout>(initialMode === 'read' ? '3d' : 'split');
@@ -59,14 +75,11 @@ export function App() {
   const [roomSearch, setRoomSearch] = useState('');
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [projectsOpen, setProjectsOpen] = useState(false);
+  const [aiModalOpen, setAiModalOpen] = useState(false);
   const [savedList, setSavedList] = useState<SavedProjectSummary[]>(() => listSavedProjects());
   const [isExporting, setIsExporting] = useState(false);
   const [toast, setToast] = useState<{ text: string; kind: 'info' | 'success' | 'error' } | null>(null);
   const [sharedBanner, setSharedBanner] = useState(false);
-
-  const historyRef = useRef<HouseProject[]>([]);
-  const redoRef = useRef<HouseProject[]>([]);
-  const [historyTick, setHistoryTick] = useState(0);
 
   const viewport3DRef = useRef<Viewport3DHandle | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -84,7 +97,7 @@ export function App() {
     loadProjectFromUrlHash(window.location.hash)
       .then((shared) => {
         if (!shared) return;
-        setProject(shared);
+        setHistory(createHistoryState(shared));
         setActiveFloorId(shared.floors[0].id);
         setMode('read');
         setViewLayout('3d');
@@ -114,50 +127,36 @@ export function App() {
     }
   }, [activeFloor, activeFloorId]);
 
-  const pushHistory = (prev: HouseProject) => {
-    historyRef.current = [...historyRef.current.slice(-(MAX_HISTORY - 1)), prev];
-    redoRef.current = [];
-    setHistoryTick((n) => n + 1);
-  };
+  // History helpers
+  const handleBeginTransaction = () => setHistory((h) => beginTransaction(h));
+  const handleEndTransaction = () => setHistory((h) => endTransaction(h));
 
   const updateProject = (updater: (p: HouseProject) => HouseProject, recordHistory = true) => {
-    setProject((prev) => {
-      if (recordHistory) pushHistory(prev);
-      return {
-        ...updater(prev),
-        updatedAt: new Date().toISOString(),
-      };
-    });
+    setHistory((h) => (recordHistory ? commitEdit(h, updater) : updateInTransaction(h, updater)));
   };
 
+  const activeFloorIdRef = useRef(activeFloor.id);
+  activeFloorIdRef.current = activeFloor.id;
+
   const updateActiveFloor = (updater: (f: Floor) => Floor, recordHistory = true) => {
+    const targetFloorId = activeFloorIdRef.current;
     updateProject(
       (p) => ({
         ...p,
-        floors: p.floors.map((f) => (f.id === activeFloor.id ? updater(f) : f)),
+        floors: p.floors.map((f) => (f.id === targetFloorId ? updater(f) : f)),
       }),
       recordHistory,
     );
   };
 
   const handleUndo = () => {
-    if (historyRef.current.length === 0) return;
-    const prev = historyRef.current[historyRef.current.length - 1];
-    historyRef.current = historyRef.current.slice(0, -1);
-    redoRef.current = [...redoRef.current, project];
-    setProject(prev);
+    setHistory((h) => undoHistory(h));
     setSelection(null);
-    setHistoryTick((n) => n + 1);
   };
 
   const handleRedo = () => {
-    if (redoRef.current.length === 0) return;
-    const next = redoRef.current[redoRef.current.length - 1];
-    redoRef.current = redoRef.current.slice(0, -1);
-    historyRef.current = [...historyRef.current, project];
-    setProject(next);
+    setHistory((h) => redoHistory(h));
     setSelection(null);
-    setHistoryTick((n) => n + 1);
   };
 
   const handleDeleteSelected = () => {
@@ -184,37 +183,81 @@ export function App() {
     setSelection(null);
   };
 
-  // Global keyboard shortcuts (Undo, Redo, Delete)
+  // Global keyboard shortcuts (Undo, Redo, Delete) — uses functional state setters (no stale closures!)
+  const selectionRef = useRef(selection);
+  selectionRef.current = selection;
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (
+      const inEditable =
         e.target instanceof HTMLInputElement ||
         e.target instanceof HTMLTextAreaElement ||
-        e.target instanceof HTMLSelectElement
-      ) {
-        return;
-      }
+        e.target instanceof HTMLSelectElement;
+
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        if (inEditable) return; // let native input undo work while typing inside a field
         e.preventDefault();
-        if (e.shiftKey) handleRedo();
-        else handleUndo();
+        if (e.shiftKey) {
+          setHistory((h) => redoHistory(h));
+        } else {
+          setHistory((h) => undoHistory(h));
+        }
+        setSelection(null);
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+        if (inEditable) return;
         e.preventDefault();
-        handleRedo();
-      } else if ((e.key === 'Delete' || e.key === 'Backspace') && mode === 'edit' && selection) {
+        setHistory((h) => redoHistory(h));
+        setSelection(null);
+      } else if (
+        !inEditable &&
+        (e.key === 'Delete' || e.key === 'Backspace') &&
+        modeRef.current === 'edit' &&
+        selectionRef.current
+      ) {
         e.preventDefault();
-        handleDeleteSelected();
+        const sel = selectionRef.current;
+        const targetFloorId = activeFloorIdRef.current;
+        setHistory((h) =>
+          commitEdit(h, (p) => ({
+            ...p,
+            floors: p.floors.map((fl) => {
+              if (fl.id !== targetFloorId) return fl;
+              if (sel.type === 'wall') {
+                return {
+                  ...fl,
+                  walls: fl.walls.filter((w) => w.id !== sel.id),
+                  openings: fl.openings.filter((o) => o.wallId !== sel.id),
+                };
+              }
+              if (sel.type === 'room') {
+                return { ...fl, rooms: fl.rooms.filter((r) => r.id !== sel.id) };
+              }
+              if (sel.type === 'opening') {
+                return { ...fl, openings: fl.openings.filter((o) => o.id !== sel.id) };
+              }
+              if (sel.type === 'furniture') {
+                return { ...fl, furniture: fl.furniture.filter((f) => f.id !== sel.id) };
+              }
+              return fl;
+            }),
+          })),
+        );
+        setSelection(null);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [project, selection, mode]);
+  }, []);
 
   // Floor Management
   const handleAddFloor = () => {
     const highest = [...project.floors].sort((a, b) => b.level - a.level)[0];
     const nextLevel = (highest?.level ?? 0) + 1;
-    const nextElevation = highest ? Number((highest.elevation + highest.wallHeight + highest.slabThickness).toFixed(2)) : 0;
+    const nextElevation = highest
+      ? Number((highest.elevation + highest.wallHeight + highest.slabThickness).toFixed(2))
+      : 0;
     const newFloor: Floor = {
       id: createId('floor'),
       name: nextLevel === 1 ? 'First Floor' : `Floor ${nextLevel}`,
@@ -222,7 +265,6 @@ export function App() {
       elevation: nextElevation,
       wallHeight: 2.8,
       slabThickness: 0.2,
-      // Copy exterior perimeter walls from active floor as a handy starting footprint
       walls: activeFloor.walls.slice(0, 4).map((w) => ({ ...w, id: createId('wall') })),
       rooms: [],
       openings: [],
@@ -252,9 +294,7 @@ export function App() {
     try {
       const text = await file.text();
       const parsed = parseHouseProject(text);
-      historyRef.current = [];
-      redoRef.current = [];
-      setProject(parsed);
+      setHistory(createHistoryState(parsed));
       setActiveFloorId(parsed.floors[0].id);
       setSelection(null);
       setSharedBanner(false);
@@ -265,6 +305,26 @@ export function App() {
     } catch (err) {
       const msg = err instanceof HouseParseError ? err.message : 'Could not parse project JSON.';
       showToast(msg, 'error');
+    }
+  };
+
+  // Apply AI-generated map (commits to history so user can even Undo back to previous house!)
+  const handleApplyAiProject = (generated: HouseProject, sourceLabel: string) => {
+    setHistory((h) => commitEdit(h, () => generated));
+    setActiveFloorId(generated.floors[0].id);
+    setSelection(null);
+    setSharedBanner(false);
+    setFit2DTrigger((n) => n + 1);
+    showToast(`Generated "${generated.name}" via ${sourceLabel}!`, 'success');
+  };
+
+  // Trigger Auto 3D Tour (switches to Split/3D if currently 2D-only)
+  const handleTrigger3DTour = () => {
+    if (viewLayout === '2d') {
+      setViewLayout('3d');
+      window.setTimeout(() => viewport3DRef.current?.toggleTour(), 120);
+    } else {
+      viewport3DRef.current?.toggleTour();
     }
   };
 
@@ -338,7 +398,10 @@ export function App() {
     return room.name.toLowerCase().includes(q) || floor.name.toLowerCase().includes(q);
   });
 
-  void historyTick;
+  const undoAvailable = canUndo(history);
+  const redoAvailable = canRedo(history);
+  const undoCount = history.past.length + (history.transactionBase ? 1 : 0);
+  const redoCount = history.future.length;
 
   return (
     <div
@@ -379,9 +442,11 @@ export function App() {
               value={project.name}
               maxLength={100}
               aria-label="Project Name"
+              onFocus={handleBeginTransaction}
               onInput={(e) =>
                 updateProject((p) => ({ ...p, name: (e.target as HTMLInputElement).value }), false)
               }
+              onBlur={handleEndTransaction}
             />
           ) : (
             <span class="project-title-readonly">{project.name}</span>
@@ -435,13 +500,13 @@ export function App() {
           <div class="segmented" role="group" aria-label="Measurement Unit">
             <button
               class={project.unit === 'm' ? 'active' : ''}
-              onClick={() => updateProject((p) => ({ ...p, unit: 'm' }), false)}
+              onClick={() => updateProject((p) => ({ ...p, unit: 'm' }), true)}
             >
               m
             </button>
             <button
               class={project.unit === 'ft' ? 'active' : ''}
-              onClick={() => updateProject((p) => ({ ...p, unit: 'ft' }), false)}
+              onClick={() => updateProject((p) => ({ ...p, unit: 'ft' }), true)}
             >
               ft
             </button>
@@ -453,21 +518,39 @@ export function App() {
             <>
               <button
                 class="btn-secondary"
-                disabled={historyRef.current.length === 0}
+                disabled={!undoAvailable}
                 onClick={handleUndo}
-                title="Undo (Ctrl+Z)"
+                title={`Undo (Ctrl+Z)${undoCount > 0 ? ` · ${undoCount} step${undoCount === 1 ? '' : 's'}` : ''}`}
               >
-                ↶
+                ↶{undoCount > 0 ? ` ${undoCount}` : ''}
               </button>
               <button
                 class="btn-secondary"
-                disabled={redoRef.current.length === 0}
+                disabled={!redoAvailable}
                 onClick={handleRedo}
-                title="Redo (Ctrl+Y)"
+                title={`Redo (Ctrl+Y)${redoCount > 0 ? ` · ${redoCount} step${redoCount === 1 ? '' : 's'}` : ''}`}
               >
-                ↷
+                ↷{redoCount > 0 ? ` ${redoCount}` : ''}
               </button>
             </>
+          )}
+
+          <button
+            class="btn-ai"
+            onClick={() => setAiModalOpen(true)}
+            title="Generate a 2D & 3D house plan from a text description (offline, AI API, or Copy/Paste)"
+          >
+            ✨ AI Map
+          </button>
+
+          {mode === 'read' && (
+            <button
+              class="btn-secondary"
+              onClick={handleTrigger3DTour}
+              title="Start guided 3D Auto Tour"
+            >
+              ▶ 3D Tour
+            </button>
           )}
 
           <button class="btn-secondary" onClick={() => setProjectsOpen(true)}>
@@ -494,7 +577,7 @@ export function App() {
                   }}
                 >
                   <span>Download Project (.json)</span>
-                  <small>Save locally & re-upload anytime to continue</small>
+                  <small>Save locally &amp; re-upload anytime to continue</small>
                 </button>
                 <button
                   class="dropdown-item"
@@ -507,10 +590,10 @@ export function App() {
                   <small>Load a previously downloaded house plan</small>
                 </button>
 
-                <div class="dropdown-section">2D & 3D Sharing</div>
+                <div class="dropdown-section">2D &amp; 3D Sharing</div>
                 <button class="dropdown-item" onClick={() => void handleExportPdf()}>
                   <span>Download 2D Blueprint (.pdf)</span>
-                  <small>Multi-floor vector PDF with dimensions & room schedule</small>
+                  <small>Multi-floor vector PDF with dimensions &amp; room schedule</small>
                 </button>
                 <button class="dropdown-item" onClick={() => void handleExportGlb()}>
                   <span>Download 3D Model (.glb)</span>
@@ -718,6 +801,8 @@ export function App() {
                 fitTrigger={fit2DTrigger}
                 onSelect={setSelection}
                 onChangeFloor={updateActiveFloor}
+                onBeginTransaction={handleBeginTransaction}
+                onEndTransaction={handleEndTransaction}
               />
             </div>
           )}
@@ -749,10 +834,22 @@ export function App() {
           mode={mode}
           selection={selection}
           onChangeFloor={updateActiveFloor}
-          onChangeProject={(patch) => updateProject((p) => ({ ...p, ...patch }), false)}
+          onChangeProject={(patch, record = true) =>
+            updateProject((p) => ({ ...p, ...patch }), record)
+          }
+          onBeginTransaction={handleBeginTransaction}
+          onEndTransaction={handleEndTransaction}
           onDeleteSelected={handleDeleteSelected}
         />
       </div>
+
+      {/* AI GENERATE MODAL */}
+      {aiModalOpen && (
+        <AiGenerateModal
+          onClose={() => setAiModalOpen(false)}
+          onApplyProject={handleApplyAiProject}
+        />
+      )}
 
       {/* PROJECTS MODAL */}
       {projectsOpen && (
@@ -763,9 +860,7 @@ export function App() {
           onLoadSaved={(id) => {
             const loaded = loadProjectFromLibrary(id);
             if (loaded) {
-              historyRef.current = [];
-              redoRef.current = [];
-              setProject(loaded);
+              setHistory(createHistoryState(loaded));
               setActiveFloorId(loaded.floors[0].id);
               setSelection(null);
               setFit2DTrigger((n) => n + 1);
@@ -780,9 +875,7 @@ export function App() {
           }}
           onNewBlank={() => {
             const blank = createBlankHouse();
-            historyRef.current = [];
-            redoRef.current = [];
-            setProject(blank);
+            setHistory(createHistoryState(blank));
             setActiveFloorId(blank.floors[0].id);
             setSelection(null);
             setMode('edit');
@@ -793,9 +886,7 @@ export function App() {
           }}
           onLoadSample={() => {
             const sample = createSampleHouse();
-            historyRef.current = [];
-            redoRef.current = [];
-            setProject(sample);
+            setHistory(createHistoryState(sample));
             setActiveFloorId(sample.floors[0].id);
             setSelection(null);
             setFit2DTrigger((n) => n + 1);

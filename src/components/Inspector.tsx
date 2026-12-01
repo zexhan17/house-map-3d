@@ -15,7 +15,9 @@ export interface InspectorProps {
   mode: AppMode;
   selection: SelectionTarget;
   onChangeFloor: (updater: (floor: Floor) => Floor, recordHistory?: boolean) => void;
-  onChangeProject: (patch: Partial<HouseProject>) => void;
+  onChangeProject: (patch: Partial<HouseProject>, recordHistory?: boolean) => void;
+  onBeginTransaction: () => void;
+  onEndTransaction: () => void;
   onDeleteSelected: () => void;
 }
 
@@ -26,6 +28,8 @@ export function Inspector({
   selection,
   onChangeFloor,
   onChangeProject,
+  onBeginTransaction,
+  onEndTransaction,
   onDeleteSelected,
 }: InspectorProps) {
   const unit = project.unit;
@@ -106,13 +110,13 @@ export function Inspector({
               <span class="stat-value">{floor.name}</span>
             </div>
           </div>
-          <p class="hint-box">Click any room in 2D, 3D, or the room list to highlight and inspect it.</p>
+          <p class="hint-box">Click any room in 2D, 3D, or the room list — or hit Auto 3D Tour!</p>
         </div>
       </aside>
     );
   }
 
-  // EDIT MODE INSPECTOR
+  // EDIT MODE INSPECTOR (continuous sliders/text/colors use transactions so Undo/Redo never misses or floods)
   if (selection?.type === 'wall') {
     const wall = floor.walls.find((w) => w.id === selection.id);
     if (wall) {
@@ -137,6 +141,8 @@ export function Inspector({
               max="0.5"
               step="0.02"
               value={wall.thickness}
+              onPointerDown={onBeginTransaction}
+              onFocus={onBeginTransaction}
               onInput={(e) => {
                 const val = Number((e.target as HTMLInputElement).value);
                 onChangeFloor(
@@ -144,9 +150,12 @@ export function Inspector({
                     ...fl,
                     walls: fl.walls.map((w) => (w.id === wall.id ? { ...w, thickness: val } : w)),
                   }),
-                  true,
+                  false,
                 );
               }}
+              onPointerUp={onEndTransaction}
+              onChange={onEndTransaction}
+              onBlur={onEndTransaction}
             />
           </div>
           <div class="form-group">
@@ -157,6 +166,8 @@ export function Inspector({
               max="5.0"
               step="0.1"
               value={wall.height ?? floor.wallHeight}
+              onPointerDown={onBeginTransaction}
+              onFocus={onBeginTransaction}
               onInput={(e) => {
                 const val = Number((e.target as HTMLInputElement).value);
                 onChangeFloor(
@@ -164,9 +175,12 @@ export function Inspector({
                     ...fl,
                     walls: fl.walls.map((w) => (w.id === wall.id ? { ...w, height: val } : w)),
                   }),
-                  true,
+                  false,
                 );
               }}
+              onPointerUp={onEndTransaction}
+              onChange={onEndTransaction}
+              onBlur={onEndTransaction}
             />
           </div>
           <div class="form-group">
@@ -174,6 +188,7 @@ export function Inspector({
             <input
               type="color"
               value={wall.color}
+              onFocus={onBeginTransaction}
               onInput={(e) => {
                 const color = (e.target as HTMLInputElement).value;
                 onChangeFloor(
@@ -181,9 +196,11 @@ export function Inspector({
                     ...fl,
                     walls: fl.walls.map((w) => (w.id === wall.id ? { ...w, color } : w)),
                   }),
-                  true,
+                  false,
                 );
               }}
+              onChange={onEndTransaction}
+              onBlur={onEndTransaction}
             />
           </div>
         </aside>
@@ -208,6 +225,7 @@ export function Inspector({
               type="text"
               maxLength={80}
               value={room.name}
+              onFocus={onBeginTransaction}
               onInput={(e) => {
                 const name = (e.target as HTMLInputElement).value;
                 onChangeFloor(
@@ -218,7 +236,7 @@ export function Inspector({
                   false,
                 );
               }}
-              onBlur={() => onChangeFloor((fl) => ({ ...fl }), true)}
+              onBlur={onEndTransaction}
             />
           </div>
           <div class="form-group">
@@ -255,6 +273,7 @@ export function Inspector({
             <input
               type="color"
               value={room.floorColor}
+              onFocus={onBeginTransaction}
               onInput={(e) => {
                 const floorColor = (e.target as HTMLInputElement).value;
                 onChangeFloor(
@@ -262,18 +281,21 @@ export function Inspector({
                     ...fl,
                     rooms: fl.rooms.map((r) => (r.id === room.id ? { ...r, floorColor } : r)),
                   }),
-                  true,
+                  false,
                 );
               }}
+              onChange={onEndTransaction}
+              onBlur={onEndTransaction}
             />
           </div>
           <div class="form-group">
-            <label>Room Notes (visible in Read Mode)</label>
+            <label>Room Notes (visible in Read Mode &amp; Auto Tour)</label>
             <textarea
               rows={3}
               maxLength={500}
               value={room.notes}
               placeholder="Add description, finishes, or highlights..."
+              onFocus={onBeginTransaction}
               onInput={(e) => {
                 const notes = (e.target as HTMLTextAreaElement).value;
                 onChangeFloor(
@@ -284,7 +306,7 @@ export function Inspector({
                   false,
                 );
               }}
-              onBlur={() => onChangeFloor((fl) => ({ ...fl }), true)}
+              onBlur={onEndTransaction}
             />
           </div>
         </aside>
@@ -340,6 +362,8 @@ export function Inspector({
               max="3.6"
               step="0.05"
               value={op.width}
+              onPointerDown={onBeginTransaction}
+              onFocus={onBeginTransaction}
               onInput={(e) => {
                 const width = Number((e.target as HTMLInputElement).value);
                 onChangeFloor(
@@ -347,9 +371,12 @@ export function Inspector({
                     ...fl,
                     openings: fl.openings.map((o) => (o.id === op.id ? { ...o, width } : o)),
                   }),
-                  true,
+                  false,
                 );
               }}
+              onPointerUp={onEndTransaction}
+              onChange={onEndTransaction}
+              onBlur={onEndTransaction}
             />
           </div>
           <div class="form-group">
@@ -360,6 +387,8 @@ export function Inspector({
               max="2.7"
               step="0.05"
               value={op.height}
+              onPointerDown={onBeginTransaction}
+              onFocus={onBeginTransaction}
               onInput={(e) => {
                 const height = Number((e.target as HTMLInputElement).value);
                 onChangeFloor(
@@ -367,9 +396,12 @@ export function Inspector({
                     ...fl,
                     openings: fl.openings.map((o) => (o.id === op.id ? { ...o, height } : o)),
                   }),
-                  true,
+                  false,
                 );
               }}
+              onPointerUp={onEndTransaction}
+              onChange={onEndTransaction}
+              onBlur={onEndTransaction}
             />
           </div>
           {op.kind === 'window' && (
@@ -381,6 +413,8 @@ export function Inspector({
                 max="1.8"
                 step="0.05"
                 value={op.sillHeight}
+                onPointerDown={onBeginTransaction}
+                onFocus={onBeginTransaction}
                 onInput={(e) => {
                   const sillHeight = Number((e.target as HTMLInputElement).value);
                   onChangeFloor(
@@ -388,9 +422,12 @@ export function Inspector({
                       ...fl,
                       openings: fl.openings.map((o) => (o.id === op.id ? { ...o, sillHeight } : o)),
                     }),
-                    true,
+                    false,
                   );
                 }}
+                onPointerUp={onEndTransaction}
+                onChange={onEndTransaction}
+                onBlur={onEndTransaction}
               />
             </div>
           )}
@@ -435,6 +472,7 @@ export function Inspector({
             <input
               type="color"
               value={op.color}
+              onFocus={onBeginTransaction}
               onInput={(e) => {
                 const color = (e.target as HTMLInputElement).value;
                 onChangeFloor(
@@ -442,9 +480,11 @@ export function Inspector({
                     ...fl,
                     openings: fl.openings.map((o) => (o.id === op.id ? { ...o, color } : o)),
                   }),
-                  true,
+                  false,
                 );
               }}
+              onChange={onEndTransaction}
+              onBlur={onEndTransaction}
             />
           </div>
         </aside>
@@ -470,6 +510,7 @@ export function Inspector({
               type="text"
               maxLength={60}
               value={item.label}
+              onFocus={onBeginTransaction}
               onInput={(e) => {
                 const label = (e.target as HTMLInputElement).value;
                 onChangeFloor(
@@ -480,7 +521,7 @@ export function Inspector({
                   false,
                 );
               }}
-              onBlur={() => onChangeFloor((fl) => ({ ...fl }), true)}
+              onBlur={onEndTransaction}
             />
           </div>
           <div class="form-group">
@@ -491,6 +532,8 @@ export function Inspector({
               max="5.0"
               step="0.05"
               value={item.width}
+              onPointerDown={onBeginTransaction}
+              onFocus={onBeginTransaction}
               onInput={(e) => {
                 const width = Number((e.target as HTMLInputElement).value);
                 onChangeFloor(
@@ -498,9 +541,12 @@ export function Inspector({
                     ...fl,
                     furniture: fl.furniture.map((f) => (f.id === item.id ? { ...f, width } : f)),
                   }),
-                  true,
+                  false,
                 );
               }}
+              onPointerUp={onEndTransaction}
+              onChange={onEndTransaction}
+              onBlur={onEndTransaction}
             />
           </div>
           <div class="form-group">
@@ -511,6 +557,8 @@ export function Inspector({
               max="5.0"
               step="0.05"
               value={item.depth}
+              onPointerDown={onBeginTransaction}
+              onFocus={onBeginTransaction}
               onInput={(e) => {
                 const depth = Number((e.target as HTMLInputElement).value);
                 onChangeFloor(
@@ -518,9 +566,12 @@ export function Inspector({
                     ...fl,
                     furniture: fl.furniture.map((f) => (f.id === item.id ? { ...f, depth } : f)),
                   }),
-                  true,
+                  false,
                 );
               }}
+              onPointerUp={onEndTransaction}
+              onChange={onEndTransaction}
+              onBlur={onEndTransaction}
             />
           </div>
           <div class="form-group">
@@ -531,6 +582,8 @@ export function Inspector({
               max="3.2"
               step="0.05"
               value={item.height}
+              onPointerDown={onBeginTransaction}
+              onFocus={onBeginTransaction}
               onInput={(e) => {
                 const height = Number((e.target as HTMLInputElement).value);
                 onChangeFloor(
@@ -538,9 +591,12 @@ export function Inspector({
                     ...fl,
                     furniture: fl.furniture.map((f) => (f.id === item.id ? { ...f, height } : f)),
                   }),
-                  true,
+                  false,
                 );
               }}
+              onPointerUp={onEndTransaction}
+              onChange={onEndTransaction}
+              onBlur={onEndTransaction}
             />
           </div>
           <div class="form-group">
@@ -552,6 +608,8 @@ export function Inspector({
                 max="359"
                 step="15"
                 value={deg}
+                onPointerDown={onBeginTransaction}
+                onFocus={onBeginTransaction}
                 onInput={(e) => {
                   const rad = (Number((e.target as HTMLInputElement).value) * Math.PI) / 180;
                   onChangeFloor(
@@ -561,9 +619,12 @@ export function Inspector({
                         f.id === item.id ? { ...f, rotation: rad } : f,
                       ),
                     }),
-                    true,
+                    false,
                   );
                 }}
+                onPointerUp={onEndTransaction}
+                onChange={onEndTransaction}
+                onBlur={onEndTransaction}
               />
               <button
                 class="btn-secondary"
@@ -590,6 +651,7 @@ export function Inspector({
             <input
               type="color"
               value={item.color}
+              onFocus={onBeginTransaction}
               onInput={(e) => {
                 const color = (e.target as HTMLInputElement).value;
                 onChangeFloor(
@@ -597,9 +659,11 @@ export function Inspector({
                     ...fl,
                     furniture: fl.furniture.map((f) => (f.id === item.id ? { ...f, color } : f)),
                   }),
-                  true,
+                  false,
                 );
               }}
+              onChange={onEndTransaction}
+              onBlur={onEndTransaction}
             />
           </div>
         </aside>
@@ -611,7 +675,7 @@ export function Inspector({
   return (
     <aside class="inspector-panel">
       <div class="panel-header">
-        <span class="panel-title">Floor & House</span>
+        <span class="panel-title">Floor &amp; House</span>
       </div>
       <div class="form-group">
         <label>Active Floor Name</label>
@@ -619,11 +683,12 @@ export function Inspector({
           type="text"
           maxLength={60}
           value={floor.name}
+          onFocus={onBeginTransaction}
           onInput={(e) => {
             const name = (e.target as HTMLInputElement).value;
             onChangeFloor((fl) => ({ ...fl, name }), false);
           }}
-          onBlur={() => onChangeFloor((fl) => ({ ...fl }), true)}
+          onBlur={onEndTransaction}
         />
       </div>
       <div class="form-group">
@@ -634,10 +699,15 @@ export function Inspector({
           max="4.5"
           step="0.05"
           value={floor.wallHeight}
+          onPointerDown={onBeginTransaction}
+          onFocus={onBeginTransaction}
           onInput={(e) => {
             const wallHeight = Number((e.target as HTMLInputElement).value);
-            onChangeFloor((fl) => ({ ...fl, wallHeight }), true);
+            onChangeFloor((fl) => ({ ...fl, wallHeight }), false);
           }}
+          onPointerUp={onEndTransaction}
+          onChange={onEndTransaction}
+          onBlur={onEndTransaction}
         />
       </div>
       <div class="form-group">
@@ -648,12 +718,14 @@ export function Inspector({
           min="-10"
           max="40"
           value={floor.elevation}
+          onFocus={onBeginTransaction}
           onInput={(e) => {
             const elevation = Number((e.target as HTMLInputElement).value);
             if (Number.isFinite(elevation)) {
-              onChangeFloor((fl) => ({ ...fl, elevation }), true);
+              onChangeFloor((fl) => ({ ...fl, elevation }), false);
             }
           }}
+          onBlur={onEndTransaction}
         />
       </div>
       <div class="divider" />
@@ -664,7 +736,11 @@ export function Inspector({
           maxLength={500}
           value={project.description}
           placeholder="Notes about this house plan..."
-          onInput={(e) => onChangeProject({ description: (e.target as HTMLTextAreaElement).value })}
+          onFocus={onBeginTransaction}
+          onInput={(e) =>
+            onChangeProject({ description: (e.target as HTMLTextAreaElement).value }, false)
+          }
+          onBlur={onEndTransaction}
         />
       </div>
       <div class="stat-grid">

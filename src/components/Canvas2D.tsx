@@ -40,6 +40,8 @@ export interface Canvas2DProps {
   fitTrigger: number;
   onSelect: (target: SelectionTarget) => void;
   onChangeFloor: (updater: (floor: Floor) => Floor, recordHistory?: boolean) => void;
+  onBeginTransaction?: () => void;
+  onEndTransaction?: () => void;
 }
 
 interface Camera2D {
@@ -632,10 +634,12 @@ export function Canvas2D(props: Canvas2DProps) {
       const wl = curFloor.walls.find((x) => x.id === curSel.id);
       if (wl) {
         if (distance(world, { x: wl.x1, y: wl.y1 }) <= handleRadius) {
+          propsRef.current.onBeginTransaction?.();
           dragRef.current = { kind: 'wall_end', wallId: wl.id, end: 1 };
           return;
         }
         if (distance(world, { x: wl.x2, y: wl.y2 }) <= handleRadius) {
+          propsRef.current.onBeginTransaction?.();
           dragRef.current = { kind: 'wall_end', wallId: wl.id, end: 2 };
           return;
         }
@@ -645,6 +649,7 @@ export function Canvas2D(props: Canvas2DProps) {
       if (rm) {
         for (let i = 0; i < rm.points.length; i++) {
           if (distance(world, rm.points[i]) <= handleRadius) {
+            propsRef.current.onBeginTransaction?.();
             dragRef.current = { kind: 'room_vertex', roomId: rm.id, vertexIdx: i };
             return;
           }
@@ -656,6 +661,7 @@ export function Canvas2D(props: Canvas2DProps) {
     const op = hitTestOpening(world);
     if (op) {
       onSelect({ type: 'opening', id: op.id });
+      propsRef.current.onBeginTransaction?.();
       dragRef.current = { kind: 'opening_slide', openingId: op.id, wallId: op.wallId };
       return;
     }
@@ -664,6 +670,7 @@ export function Canvas2D(props: Canvas2DProps) {
     const furn = hitTestFurniture(world);
     if (furn) {
       onSelect({ type: 'furniture', id: furn.id });
+      propsRef.current.onBeginTransaction?.();
       dragRef.current = {
         kind: 'furniture_move',
         itemId: furn.id,
@@ -676,6 +683,7 @@ export function Canvas2D(props: Canvas2DProps) {
     const nearWall = findNearestWall(world, 0.25);
     if (nearWall) {
       onSelect({ type: 'wall', id: nearWall.wall.id });
+      propsRef.current.onBeginTransaction?.();
       dragRef.current = {
         kind: 'wall_move',
         wallId: nearWall.wall.id,
@@ -689,6 +697,7 @@ export function Canvas2D(props: Canvas2DProps) {
     const rm = hitTestRoom(world);
     if (rm) {
       onSelect({ type: 'room', id: rm.id });
+      propsRef.current.onBeginTransaction?.();
       dragRef.current = {
         kind: 'room_move',
         roomId: rm.id,
@@ -930,7 +939,7 @@ export function Canvas2D(props: Canvas2DProps) {
       return;
     }
 
-    // Record history snapshot after drag-edits complete
+    // Commit pre-drag snapshot cleanly after drag-edits complete
     if (
       drag.kind === 'wall_end' ||
       drag.kind === 'wall_move' ||
@@ -939,7 +948,7 @@ export function Canvas2D(props: Canvas2DProps) {
       drag.kind === 'room_vertex' ||
       drag.kind === 'room_move'
     ) {
-      onChangeFloor((fl) => ({ ...fl }), true);
+      propsRef.current.onEndTransaction?.();
     }
   };
 
