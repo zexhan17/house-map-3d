@@ -19,6 +19,7 @@ export interface InspectorProps {
   onBeginTransaction: () => void;
   onEndTransaction: () => void;
   onDeleteSelected: () => void;
+  onDuplicateSelected?: () => void;
 }
 
 export function Inspector({
@@ -31,6 +32,7 @@ export function Inspector({
   onBeginTransaction,
   onEndTransaction,
   onDeleteSelected,
+  onDuplicateSelected,
 }: InspectorProps) {
   const unit = project.unit;
 
@@ -125,9 +127,16 @@ export function Inspector({
         <aside class="inspector-panel">
           <div class="panel-header">
             <span class="panel-title">Wall Properties</span>
-            <button class="btn-danger-sm" onClick={onDeleteSelected}>
-              Delete
-            </button>
+            <div class="form-row">
+              {onDuplicateSelected && (
+                <button class="btn-secondary" title="Duplicate (Ctrl+D)" onClick={onDuplicateSelected}>
+                  Copy
+                </button>
+              )}
+              <button class="btn-danger-sm" onClick={onDeleteSelected}>
+                Delete
+              </button>
+            </div>
           </div>
           <div class="form-group">
             <label>Length</label>
@@ -215,9 +224,16 @@ export function Inspector({
         <aside class="inspector-panel">
           <div class="panel-header">
             <span class="panel-title">Room Properties</span>
-            <button class="btn-danger-sm" onClick={onDeleteSelected}>
-              Delete
-            </button>
+            <div class="form-row">
+              {onDuplicateSelected && (
+                <button class="btn-secondary" title="Duplicate (Ctrl+D)" onClick={onDuplicateSelected}>
+                  Copy
+                </button>
+              )}
+              <button class="btn-danger-sm" onClick={onDeleteSelected}>
+                Delete
+              </button>
+            </div>
           </div>
           <div class="form-group">
             <label>Room Name</label>
@@ -500,9 +516,16 @@ export function Inspector({
         <aside class="inspector-panel">
           <div class="panel-header">
             <span class="panel-title">Furniture</span>
-            <button class="btn-danger-sm" onClick={onDeleteSelected}>
-              Delete
-            </button>
+            <div class="form-row">
+              {onDuplicateSelected && (
+                <button class="btn-secondary" title="Duplicate (Ctrl+D)" onClick={onDuplicateSelected}>
+                  Copy
+                </button>
+              )}
+              <button class="btn-danger-sm" onClick={onDeleteSelected}>
+                Delete
+              </button>
+            </div>
           </div>
           <div class="form-group">
             <label>Label</label>

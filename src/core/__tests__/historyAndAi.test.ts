@@ -144,11 +144,13 @@ describe('AI House Map Generator & Untrusted LLM Output Parsing', () => {
       activeFloorId: villa.floors[0].id,
       options: {
         showAllFloors: true,
+        explodedFloors: false,
         showRoof: true,
         cutawayWalls: false,
         lighting: 'day',
         showFurniture: true,
         showGrid: true,
+        showRoomLabels: false,
       },
       selection: null,
       forExport: true,

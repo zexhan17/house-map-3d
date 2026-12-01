@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import type {
   AppMode,
   EditorTool,
@@ -9,6 +9,7 @@ import type {
   Point2D,
   Room,
   SelectionTarget,
+  UiTheme,
   UnitSystem,
   Wall,
 } from '../types/house';
@@ -31,8 +32,10 @@ import { getFurnitureTemplate } from '../core/catalog';
 
 export interface Canvas2DProps {
   floor: Floor;
+  belowFloor?: Floor | null;
   unit: UnitSystem;
   mode: AppMode;
+  theme?: UiTheme;
   tool: EditorTool;
   activeFurnitureKind: FurnitureKind;
   selection: SelectionTarget;
@@ -70,8 +73,10 @@ const GRID_STEP = 0.25;
 export function Canvas2D(props: Canvas2DProps) {
   const {
     floor,
+    belowFloor,
     unit,
     mode,
+    theme = 'dark',
     tool,
     activeFurnitureKind,
     selection,
@@ -80,6 +85,13 @@ export function Canvas2D(props: Canvas2DProps) {
     onSelect,
     onChangeFloor,
   } = props;
+
+  const [showAllDims, setShowAllDims] = useState(false);
+  const [showGhostFloor, setShowGhostFloor] = useState(true);
+  const [snapStep, setSnapStep] = useState<0.25 | 0.1 | 0>(0.25);
+
+  const optsRef = useRef({ showAllDims, showGhostFloor, snapStep });
+  optsRef.current = { showAllDims, showGhostFloor, snapStep };
 
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -106,10 +118,17 @@ export function Canvas2D(props: Canvas2DProps) {
   };
 
   const snapPoint = (p: Point2D, ignoreWallId?: string): Point2D => {
+    const step = optsRef.current.snapStep;
+    if (step === 0) return p;
+
     const curFloor = propsRef.current.floor;
     let best: Point2D | null = null;
-    let bestDist = 0.3;
-    for (const w of curFloor.walls) {
+    let bestDist = 0.28;
+    const candidateWalls = [...curFloor.walls];
+    if (optsRef.current.showGhostFloor && propsRef.current.belowFloor) {
+      candidateWalls.push(...propsRef.current.belowFloor.walls);
+    }
+    for (const w of candidateWalls) {
       if (w.id === ignoreWallId) continue;
       const p1 = { x: w.x1, y: w.y1 };
       const p2 = { x: w.x2, y: w.y2 };
@@ -126,9 +145,17 @@ export function Canvas2D(props: Canvas2DProps) {
     }
     if (best) return best;
     return {
-      x: snapValue(p.x, GRID_STEP),
-      y: snapValue(p.y, GRID_STEP),
+      x: snapValue(p.x, step),
+      y: snapValue(p.y, step),
     };
+  };
+
+  const zoomBy = (factor: number) => {
+    camRef.current = {
+      ...camRef.current,
+      scale: Math.max(12, Math.min(240, camRef.current.scale * factor)),
+    };
+    render();
   };
 
   const fitView = () => {
@@ -222,16 +249,24 @@ export function Canvas2D(props: Canvas2DProps) {
     ctx.save();
     ctx.scale(dpr, dpr);
 
-    const { floor: curFloor, unit: curUnit, mode: curMode, tool: curTool, selection: curSel } =
-      propsRef.current;
+    const {
+      floor: curFloor,
+      belowFloor: curBelow,
+      unit: curUnit,
+      mode: curMode,
+      theme: curTheme = 'dark',
+      tool: curTool,
+      selection: curSel,
+    } = propsRef.current;
+    const isLight = curTheme === 'light';
     const cam = camRef.current;
 
     // Background
-    ctx.fillStyle = curMode === 'read' ? '#0b1220' : '#0f172a';
+    ctx.fillStyle = isLight ? '#f8fafc' : curMode === 'read' ? '#0b1220' : '#0f172a';
     ctx.fillRect(0, 0, w, h);
 
     // Grid
-    drawGrid(ctx, w, h, cam, curMode);
+    drawGrid(ctx, w, h, cam, curMode, isLight);
 
     // World transform
     ctx.save();
@@ -239,11 +274,16 @@ export function Canvas2D(props: Canvas2DProps) {
     ctx.scale(cam.scale, cam.scale);
     ctx.translate(-cam.cx, -cam.cy);
 
+    // 0. Ghost Floor Underlay (for multi-floor alignment!)
+    if (optsRef.current.showGhostFloor && curBelow) {
+      drawGhostFloor2D(ctx, curBelow, cam.scale, isLight);
+    }
+
     // 1. Rooms
     for (const room of curFloor.rooms) {
       const isSelected = curSel?.type === 'room' && curSel.id === room.id;
       const isHovered = curMode === 'read' && hoveredRoomIdRef.current === room.id;
-      drawRoom2D(ctx, room, curUnit, cam.scale, isSelected, isHovered, curMode);
+      drawRoom2D(ctx, room, curUnit, cam.scale, isSelected, isHovered, curMode, isLight);
     }
 
     // 2. Furniture
@@ -256,7 +296,7 @@ export function Canvas2D(props: Canvas2DProps) {
     const wallMap = new Map(curFloor.walls.map((wl) => [wl.id, wl]));
     for (const wall of curFloor.walls) {
       const isSelected = curSel?.type === 'wall' && curSel.id === wall.id;
-      drawWall2D(ctx, wall, curUnit, cam.scale, isSelected, curMode);
+      drawWall2D(ctx, wall, curUnit, cam.scale, isSelected, curMode, optsRef.current.showAllDims, isLight);
     }
 
     // 4. Openings (Doors, Windows, Arches)
@@ -264,7 +304,7 @@ export function Canvas2D(props: Canvas2DProps) {
       const wall = wallMap.get(op.wallId);
       if (!wall) continue;
       const isSelected = curSel?.type === 'opening' && curSel.id === op.id;
-      drawOpening2D(ctx, op, wall, cam.scale, isSelected);
+      drawOpening2D(ctx, op, wall, cam.scale, isSelected, isLight);
     }
 
     // 5. Selection handles in Edit mode
@@ -418,10 +458,10 @@ export function Canvas2D(props: Canvas2DProps) {
     ctx.restore();
   };
 
-  // Re-render on prop changes
+  // Re-render on prop or local toggle changes
   useEffect(() => {
     render();
-  }, [floor, unit, mode, tool, activeFurnitureKind, selection]);
+  }, [floor, belowFloor, unit, mode, theme, tool, activeFurnitureKind, selection, showAllDims, showGhostFloor, snapStep]);
 
   // Fit view on initial mount & explicit trigger
   useEffect(() => {
@@ -995,13 +1035,94 @@ export function Canvas2D(props: Canvas2DProps) {
         {mode === 'edit' && tool === 'furniture' && <span class="badge-hint">Click to place · Press R to rotate</span>}
         {mode === 'edit' && tool === 'measure' && <span class="badge-hint">Drag between two points</span>}
       </div>
+
+      {/* Floating 2D Navigation & Precision Bar */}
+      <div class="viewport-2d-controls">
+        <div class="pill-group">
+          <button class="pill-btn" title="Zoom in" onClick={() => zoomBy(1.2)}>
+            ＋
+          </button>
+          <button class="pill-btn" title="Zoom out" onClick={() => zoomBy(1 / 1.2)}>
+            −
+          </button>
+          <button class="pill-btn" title="Fit floor plan to view" onClick={fitView}>
+            ⊡ Fit
+          </button>
+        </div>
+
+        <div class="pill-group">
+          <button
+            class={`pill-btn ${showAllDims ? 'active' : ''}`}
+            title="Show length dimensions on all walls"
+            onClick={() => setShowAllDims((v) => !v)}
+          >
+            Dims
+          </button>
+          {belowFloor && (
+            <button
+              class={`pill-btn ${showGhostFloor ? 'active' : ''}`}
+              title={`Show ghost outline of ${belowFloor.name} below for alignment`}
+              onClick={() => setShowGhostFloor((v) => !v)}
+            >
+              Ghost
+            </button>
+          )}
+          {mode === 'edit' && (
+            <button
+              class={`pill-btn ${snapStep > 0 ? 'active' : ''}`}
+              title="Cycle snap precision (0.25m / 0.10m / Off)"
+              onClick={() =>
+                setSnapStep((s) => (s === 0.25 ? 0.1 : s === 0.1 ? 0 : 0.25))
+              }
+            >
+              {snapStep === 0 ? 'Snap: Off' : `Snap: ${snapStep}m`}
+            </button>
+          )}
+        </div>
+      </div>
     </div>
   );
 }
 
 /* ==================== 2D Canvas Drawing Helpers ==================== */
 
-function drawGrid(ctx: CanvasRenderingContext2D, w: number, h: number, cam: Camera2D, mode: AppMode) {
+function drawGhostFloor2D(
+  ctx: CanvasRenderingContext2D,
+  belowFloor: Floor,
+  scale: number,
+  isLight: boolean,
+) {
+  ctx.save();
+  ctx.strokeStyle = isLight ? 'rgba(14, 165, 233, 0.35)' : 'rgba(56, 189, 248, 0.28)';
+  ctx.lineWidth = 1.6 / scale;
+  ctx.setLineDash([0.16, 0.12]);
+  for (const w of belowFloor.walls) {
+    ctx.beginPath();
+    ctx.moveTo(w.x1, w.y1);
+    ctx.lineTo(w.x2, w.y2);
+    ctx.stroke();
+  }
+  // Highlight staircase footprint from floor below for easy vertical alignment!
+  for (const f of belowFloor.furniture) {
+    if (f.kind !== 'stairs') continue;
+    ctx.save();
+    ctx.translate(f.x, f.y);
+    ctx.rotate(f.rotation);
+    ctx.strokeStyle = 'rgba(245, 158, 11, 0.55)';
+    ctx.strokeRect(-f.width / 2, -f.depth / 2, f.width, f.depth);
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
+function drawGrid(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  cam: Camera2D,
+  mode: AppMode,
+  isLight: boolean,
+) {
   const minX = cam.cx - w / (2 * cam.scale);
   const maxX = cam.cx + w / (2 * cam.scale);
   const minY = cam.cy - h / (2 * cam.scale);
@@ -1013,14 +1134,19 @@ function drawGrid(ctx: CanvasRenderingContext2D, w: number, h: number, cam: Came
   const startX = Math.floor(minX / step) * step;
   const startY = Math.floor(minY / step) * step;
 
+  const majorColor = isLight
+    ? mode === 'read'
+      ? 'rgba(15, 23, 42, 0.06)'
+      : 'rgba(15, 23, 42, 0.12)'
+    : mode === 'read'
+      ? 'rgba(148, 163, 184, 0.08)'
+      : 'rgba(148, 163, 184, 0.16)';
+  const minorColor = isLight ? 'rgba(15, 23, 42, 0.04)' : 'rgba(148, 163, 184, 0.06)';
+
   for (let x = startX; x <= maxX; x += step) {
     const sx = (x - cam.cx) * cam.scale + w / 2;
     const isMajor = Math.abs(Math.round(x) - x) < 1e-4;
-    ctx.strokeStyle = isMajor
-      ? mode === 'read'
-        ? 'rgba(148, 163, 184, 0.08)'
-        : 'rgba(148, 163, 184, 0.16)'
-      : 'rgba(148, 163, 184, 0.06)';
+    ctx.strokeStyle = isMajor ? majorColor : minorColor;
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(sx, 0);
@@ -1031,11 +1157,7 @@ function drawGrid(ctx: CanvasRenderingContext2D, w: number, h: number, cam: Came
   for (let y = startY; y <= maxY; y += step) {
     const sy = (y - cam.cy) * cam.scale + h / 2;
     const isMajor = Math.abs(Math.round(y) - y) < 1e-4;
-    ctx.strokeStyle = isMajor
-      ? mode === 'read'
-        ? 'rgba(148, 163, 184, 0.08)'
-        : 'rgba(148, 163, 184, 0.16)'
-      : 'rgba(148, 163, 184, 0.06)';
+    ctx.strokeStyle = isMajor ? majorColor : minorColor;
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(0, sy);
@@ -1052,6 +1174,7 @@ function drawRoom2D(
   isSelected: boolean,
   isHovered: boolean,
   mode: AppMode,
+  isLight: boolean,
 ) {
   if (room.points.length < 3) return;
   ctx.save();
@@ -1063,16 +1186,16 @@ function drawRoom2D(
   ctx.closePath();
 
   ctx.fillStyle = room.floorColor;
-  ctx.globalAlpha = isSelected ? 0.58 : isHovered ? 0.5 : 0.36;
+  ctx.globalAlpha = isSelected ? 0.62 : isHovered ? 0.52 : isLight ? 0.45 : 0.36;
   ctx.fill();
 
   ctx.globalAlpha = 1;
   if (isSelected) {
-    ctx.strokeStyle = '#38bdf8';
+    ctx.strokeStyle = '#0284c7';
     ctx.lineWidth = 2.4 / scale;
     ctx.stroke();
   } else if (isHovered) {
-    ctx.strokeStyle = 'rgba(56, 189, 248, 0.65)';
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.7)';
     ctx.lineWidth = 1.6 / scale;
     ctx.stroke();
   }
@@ -1084,12 +1207,19 @@ function drawRoom2D(
   ctx.font = `600 ${fontSize}px system-ui, -apple-system, sans-serif`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillStyle = '#f8fafc';
+  ctx.fillStyle = isLight ? '#0f172a' : '#f8fafc';
   ctx.fillText(room.name, c.x, c.y - fontSize * 0.48);
 
   const subSize = fontSize * 0.78;
   ctx.font = `500 ${subSize}px ui-monospace, SFMono-Regular, monospace`;
-  ctx.fillStyle = mode === 'read' && isSelected ? '#7dd3fc' : '#cbd5e1';
+  ctx.fillStyle =
+    mode === 'read' && isSelected
+      ? isLight
+        ? '#0284c7'
+        : '#7dd3fc'
+      : isLight
+        ? '#475569'
+        : '#cbd5e1';
   ctx.fillText(formatArea(area, unit), c.x, c.y + fontSize * 0.65);
 
   ctx.restore();
@@ -1102,9 +1232,11 @@ function drawWall2D(
   scale: number,
   isSelected: boolean,
   mode: AppMode,
+  showAllDims: boolean,
+  isLight: boolean,
 ) {
   ctx.save();
-  ctx.strokeStyle = isSelected ? '#38bdf8' : wall.color;
+  ctx.strokeStyle = isSelected ? '#0ea5e9' : isLight ? '#1e293b' : wall.color;
   ctx.lineWidth = wall.thickness;
   ctx.lineCap = 'square';
   ctx.beginPath();
@@ -1112,20 +1244,27 @@ function drawWall2D(
   ctx.lineTo(wall.x2, wall.y2);
   ctx.stroke();
 
-  // Subtle dark architectural outline for contrast
-  ctx.strokeStyle = isSelected ? '#0284c7' : '#334155';
+  // Subtle architectural outline for contrast
+  ctx.strokeStyle = isSelected ? '#0284c7' : isLight ? '#0f172a' : '#334155';
   ctx.lineWidth = Math.max(0.015, 1 / scale);
   ctx.stroke();
 
-  // Dimension label on selected wall in edit mode
-  if (isSelected && mode === 'edit') {
-    const len = wallLength(wall);
+  // Dimension label on selected wall OR all walls >= 1.2m when Dims is active
+  const len = wallLength(wall);
+  if ((isSelected && mode === 'edit') || (showAllDims && len >= 1.2)) {
     const mx = (wall.x1 + wall.x2) / 2;
     const my = (wall.y1 + wall.y2) / 2;
     const ang = wallAngle(wall);
-    const nx = -Math.sin(ang) * (wall.thickness / 2 + 0.35);
-    const ny = Math.cos(ang) * (wall.thickness / 2 + 0.35);
-    drawDimensionPill(ctx, mx + nx, my + ny, formatLength(len, unit), scale, '#0284c7');
+    const nx = -Math.sin(ang) * (wall.thickness / 2 + 0.34);
+    const ny = Math.cos(ang) * (wall.thickness / 2 + 0.34);
+    drawDimensionPill(
+      ctx,
+      mx + nx,
+      my + ny,
+      formatLength(len, unit),
+      scale,
+      isSelected ? '#0284c7' : isLight ? 'rgba(15, 23, 42, 0.78)' : 'rgba(30, 41, 59, 0.88)',
+    );
   }
   ctx.restore();
 }
@@ -1136,6 +1275,7 @@ function drawOpening2D(
   wall: Wall,
   scale: number,
   isSelected: boolean,
+  isLight = false,
 ) {
   const len = wallLength(wall);
   if (len < 0.05) return;
@@ -1149,7 +1289,7 @@ function drawOpening2D(
   ctx.rotate(ang);
 
   // Clear wall gap
-  ctx.fillStyle = '#0f172a';
+  ctx.fillStyle = isLight ? '#f8fafc' : '#0f172a';
   ctx.fillRect(-w / 2, -thick / 2 - 0.02, w, thick + 0.04);
 
   if (op.kind === 'door') {
@@ -1158,7 +1298,11 @@ function drawOpening2D(
     const leafSign = op.swing === 'left' ? 1 : -1;
 
     // Swing arc
-    ctx.strokeStyle = isSelected ? '#38bdf8' : 'rgba(248, 250, 252, 0.45)';
+    ctx.strokeStyle = isSelected
+      ? '#0284c7'
+      : isLight
+        ? 'rgba(15, 23, 42, 0.42)'
+        : 'rgba(248, 250, 252, 0.45)';
     ctx.lineWidth = 1.3 / scale;
     ctx.setLineDash([0.08, 0.06]);
     ctx.beginPath();

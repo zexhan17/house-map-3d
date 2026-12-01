@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type {
   AppMode,
   EditorTool,
@@ -6,6 +6,7 @@ import type {
   FurnitureKind,
   HouseProject,
   SelectionTarget,
+  UiTheme,
   View3DOptions,
   ViewLayout,
 } from './types/house';
@@ -34,6 +35,7 @@ import { HouseParseError, MAX_IMPORT_BYTES, parseHouseProject } from './core/par
 import { createId, formatArea, polygonArea, polygonCentroid, totalFloorArea } from './core/geometry';
 import { FURNITURE_CATALOG } from './core/catalog';
 import { export2DBlueprintPdf } from './core/exportPdf';
+import { downloadFloorSvg } from './core/exportSvg';
 import { downloadPngDataUrl, downloadProjectJson, exportHouseAsGlb } from './core/export3d';
 import { createShareableUrl, loadProjectFromUrlHash } from './core/shareLink';
 import { Canvas2D } from './components/Canvas2D';
@@ -41,13 +43,17 @@ import { Viewport3D, type Viewport3DHandle } from './components/Viewport3D';
 import { Inspector } from './components/Inspector';
 import { ProjectsModal } from './components/ProjectsModal';
 import { AiGenerateModal } from './components/AiGenerateModal';
+import { SummaryCostModal } from './components/SummaryCostModal';
+import { ShortcutsModal } from './components/ShortcutsModal';
+
+const THEME_STORAGE_KEY = 'housemap3d:theme';
 
 export function App() {
   const params = new URLSearchParams(window.location.search);
   const initialMode: AppMode = params.get('mode') === 'read' ? 'read' : 'edit';
   const initialDemo = params.get('demo');
 
-  // Single atomic Undo/Redo history state — zero lost edits or ref/state drift
+  // Single atomic Undo/Redo history state
   const [history, setHistory] = useState<HistoryState>(() =>
     createHistoryState(
       initialDemo === '5marla'
@@ -57,6 +63,9 @@ export function App() {
   );
   const project = history.present;
 
+  const [theme, setTheme] = useState<UiTheme>(() =>
+    localStorage.getItem(THEME_STORAGE_KEY) === 'light' ? 'light' : 'dark',
+  );
   const [activeFloorId, setActiveFloorId] = useState<string>(() => project.floors[0].id);
   const [mode, setMode] = useState<AppMode>(initialMode);
   const [viewLayout, setViewLayout] = useState<ViewLayout>(initialMode === 'read' ? '3d' : 'split');
@@ -66,11 +75,13 @@ export function App() {
 
   const [view3DOptions, setView3DOptions] = useState<View3DOptions>({
     showAllFloors: true,
+    explodedFloors: false,
     showRoof: false,
     cutawayWalls: false,
     lighting: 'day',
     showFurniture: true,
     showGrid: true,
+    showRoomLabels: false,
   });
 
   const [fit2DTrigger, setFit2DTrigger] = useState(0);
@@ -81,6 +92,10 @@ export function App() {
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [projectsOpen, setProjectsOpen] = useState(false);
   const [aiModalOpen, setAiModalOpen] = useState(false);
+  const [summaryOpen, setSummaryOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [mobileDrawer, setMobileDrawer] = useState<'none' | 'left' | 'right'>('none');
+
   const [savedList, setSavedList] = useState<SavedProjectSummary[]>(() => listSavedProjects());
   const [isExporting, setIsExporting] = useState(false);
   const [toast, setToast] = useState<{ text: string; kind: 'info' | 'success' | 'error' } | null>(null);
@@ -95,6 +110,14 @@ export function App() {
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     toastTimerRef.current = window.setTimeout(() => setToast(null), 3400);
   };
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // ignore
+    }
+  }, [theme]);
 
   // Load shared project from URL hash if present
   useEffect(() => {
@@ -114,7 +137,7 @@ export function App() {
       });
   }, []);
 
-  // Auto-save to localStorage (debounced) unless viewing an unsaved shared link in read mode
+  // Auto-save to localStorage (debounced)
   useEffect(() => {
     if (sharedBanner && mode === 'read') return;
     const t = window.setTimeout(() => {
@@ -124,13 +147,19 @@ export function App() {
     return () => window.clearTimeout(t);
   }, [project, sharedBanner, mode]);
 
-  // Ensure activeFloorId always points to an existing floor
   const activeFloor = project.floors.find((f) => f.id === activeFloorId) ?? project.floors[0];
   useEffect(() => {
     if (activeFloor && activeFloor.id !== activeFloorId) {
       setActiveFloorId(activeFloor.id);
     }
   }, [activeFloor, activeFloorId]);
+
+  // Compute the floor directly beneath activeFloor for 2D Ghost Underlay alignment
+  const belowFloor = useMemo(() => {
+    const sorted = [...project.floors].sort((a, b) => a.level - b.level);
+    const idx = sorted.findIndex((f) => f.id === activeFloor.id);
+    return idx > 0 ? sorted[idx - 1] : null;
+  }, [project.floors, activeFloor.id]);
 
   // History helpers
   const handleBeginTransaction = () => setHistory((h) => beginTransaction(h));
@@ -188,7 +217,104 @@ export function App() {
     setSelection(null);
   };
 
-  // Global keyboard shortcuts (Undo, Redo, Delete) — uses functional state setters (no stale closures!)
+  const handleDuplicateSelected = () => {
+    const sel = selectionRef.current;
+    if (!sel || modeRef.current !== 'edit') return;
+    if (sel.type === 'opening') return; // openings attach to a specific wall
+
+    const newId = createId(sel.type);
+    const shift = 0.5;
+
+    updateActiveFloor((fl) => {
+      if (sel.type === 'wall') {
+        const orig = fl.walls.find((w) => w.id === sel.id);
+        if (!orig) return fl;
+        return {
+          ...fl,
+          walls: [
+            ...fl.walls,
+            {
+              ...orig,
+              id: newId,
+              x1: orig.x1 + shift,
+              y1: orig.y1 + shift,
+              x2: orig.x2 + shift,
+              y2: orig.y2 + shift,
+            },
+          ],
+        };
+      }
+      if (sel.type === 'room') {
+        const orig = fl.rooms.find((r) => r.id === sel.id);
+        if (!orig) return fl;
+        return {
+          ...fl,
+          rooms: [
+            ...fl.rooms,
+            {
+              ...orig,
+              id: newId,
+              name: `${orig.name} Copy`,
+              points: orig.points.map((pt) => ({ x: pt.x + shift, y: pt.y + shift })),
+            },
+          ],
+        };
+      }
+      if (sel.type === 'furniture') {
+        const orig = fl.furniture.find((f) => f.id === sel.id);
+        if (!orig) return fl;
+        return {
+          ...fl,
+          furniture: [
+            ...fl.furniture,
+            { ...orig, id: newId, x: orig.x + shift, y: orig.y + shift },
+          ],
+        };
+      }
+      return fl;
+    }, true);
+
+    setSelection({ type: sel.type, id: newId });
+    showToast('Duplicated selected element', 'info');
+  };
+
+  const nudgeSelected = (dx: number, dy: number) => {
+    const sel = selectionRef.current;
+    if (!sel || modeRef.current !== 'edit' || sel.type === 'opening') return;
+    updateActiveFloor((fl) => {
+      if (sel.type === 'wall') {
+        return {
+          ...fl,
+          walls: fl.walls.map((w) =>
+            w.id === sel.id
+              ? { ...w, x1: w.x1 + dx, y1: w.y1 + dy, x2: w.x2 + dx, y2: w.y2 + dy }
+              : w,
+          ),
+        };
+      }
+      if (sel.type === 'room') {
+        return {
+          ...fl,
+          rooms: fl.rooms.map((r) =>
+            r.id === sel.id
+              ? { ...r, points: r.points.map((pt) => ({ x: pt.x + dx, y: pt.y + dy })) }
+              : r,
+          ),
+        };
+      }
+      if (sel.type === 'furniture') {
+        return {
+          ...fl,
+          furniture: fl.furniture.map((f) =>
+            f.id === sel.id ? { ...f, x: f.x + dx, y: f.y + dy } : f,
+          ),
+        };
+      }
+      return fl;
+    }, true);
+  };
+
+  // Global keyboard shortcuts (Undo, Redo, Duplicate, Nudge, Tools, Help)
   const selectionRef = useRef(selection);
   selectionRef.current = selection;
   const modeRef = useRef(mode);
@@ -200,27 +326,38 @@ export function App() {
         e.target instanceof HTMLInputElement ||
         e.target instanceof HTMLTextAreaElement ||
         e.target instanceof HTMLSelectElement;
+      if (inEditable) return;
 
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
-        if (inEditable) return; // let native input undo work while typing inside a field
+      const lower = e.key.toLowerCase();
+
+      if ((e.ctrlKey || e.metaKey) && lower === 'z') {
         e.preventDefault();
-        if (e.shiftKey) {
-          setHistory((h) => redoHistory(h));
-        } else {
-          setHistory((h) => undoHistory(h));
-        }
+        if (e.shiftKey) setHistory((h) => redoHistory(h));
+        else setHistory((h) => undoHistory(h));
         setSelection(null);
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
-        if (inEditable) return;
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && lower === 'y') {
         e.preventDefault();
         setHistory((h) => redoHistory(h));
         setSelection(null);
-      } else if (
-        !inEditable &&
-        (e.key === 'Delete' || e.key === 'Backspace') &&
-        modeRef.current === 'edit' &&
-        selectionRef.current
-      ) {
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && lower === 'd' && modeRef.current === 'edit') {
+        e.preventDefault();
+        handleDuplicateSelected();
+        return;
+      }
+      if (e.key === '?') {
+        e.preventDefault();
+        setShortcutsOpen((v) => !v);
+        return;
+      }
+
+      if (modeRef.current !== 'edit') return;
+
+      // Delete selected
+      if ((e.key === 'Delete' || e.key === 'Backspace') && selectionRef.current) {
         e.preventDefault();
         const sel = selectionRef.current;
         const targetFloorId = activeFloorIdRef.current;
@@ -250,6 +387,29 @@ export function App() {
           })),
         );
         setSelection(null);
+        return;
+      }
+
+      // Arrow-key precision nudging
+      if (selectionRef.current && e.key.startsWith('Arrow')) {
+        e.preventDefault();
+        const step = e.shiftKey ? 0.05 : 0.25;
+        if (e.key === 'ArrowUp') nudgeSelected(0, -step);
+        else if (e.key === 'ArrowDown') nudgeSelected(0, step);
+        else if (e.key === 'ArrowLeft') nudgeSelected(-step, 0);
+        else if (e.key === 'ArrowRight') nudgeSelected(step, 0);
+        return;
+      }
+
+      // Single-key tool shortcuts (when no modifier key is pressed)
+      if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (lower === 'v') setTool('select');
+        else if (lower === 'w') setTool('wall');
+        else if (lower === 'b') setTool('room');
+        else if (lower === 'd') setTool('door');
+        else if (lower === 'n') setTool('window');
+        else if (lower === 'f') setTool('furniture');
+        else if (lower === 'm') setTool('measure');
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -313,7 +473,6 @@ export function App() {
     }
   };
 
-  // Apply AI-generated map (commits to history so user can even Undo back to previous house!)
   const handleApplyAiProject = (generated: HouseProject, sourceLabel: string) => {
     setHistory((h) => commitEdit(h, () => generated));
     setActiveFloorId(generated.floors[0].id);
@@ -323,7 +482,6 @@ export function App() {
     showToast(`Generated "${generated.name}" via ${sourceLabel}!`, 'success');
   };
 
-  // Trigger Auto 3D Tour (switches to Split/3D if currently 2D-only)
   const handleTrigger3DTour = () => {
     if (viewLayout === '2d') {
       setViewLayout('3d');
@@ -345,6 +503,12 @@ export function App() {
     } finally {
       setIsExporting(false);
     }
+  };
+
+  const handleExportSvg = () => {
+    setExportMenuOpen(false);
+    downloadFloorSvg(project, activeFloor);
+    showToast(`Downloaded ${activeFloor.name} 2D SVG!`, 'success');
   };
 
   const handleExportGlb = async () => {
@@ -391,9 +555,9 @@ export function App() {
     const seq = Date.now();
     setFocus2D({ x: c.x, y: c.y, seq });
     setFocus3D({ x: c.x, y: c.y, elevation: floor.elevation, seq });
+    setMobileDrawer('none');
   };
 
-  // Directory rooms filtered
   const allRooms = project.floors.flatMap((fl) =>
     fl.rooms.map((rm) => ({ floor: fl, room: rm })),
   );
@@ -411,6 +575,7 @@ export function App() {
   return (
     <div
       class="studio-shell"
+      data-theme={theme}
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {
         e.preventDefault();
@@ -436,6 +601,14 @@ export function App() {
       {/* TOP BAR */}
       <header class="topbar">
         <div class="topbar-left">
+          <button
+            class="icon-btn mobile-only"
+            title="Toggle tools & floors sidebar"
+            onClick={() => setMobileDrawer((d) => (d === 'left' ? 'none' : 'left'))}
+          >
+            ☰
+          </button>
+
           <div class="brand">
             <span class="brand-mark">3D</span>
             <span>HouseMap</span>
@@ -541,9 +714,17 @@ export function App() {
           )}
 
           <button
+            class="btn-secondary"
+            onClick={() => setSummaryOpen(true)}
+            title="View Area Breakdown (sq ft, m², Marla) & Construction Cost Estimator"
+          >
+            📊 Summary
+          </button>
+
+          <button
             class="btn-ai"
             onClick={() => setAiModalOpen(true)}
-            title="Generate a 2D & 3D house plan from a text description (offline, AI API, or Copy/Paste)"
+            title="Generate a 2D & 3D house plan with AI (offline, API, or copy/paste)"
           >
             ✨ AI Map
           </button>
@@ -568,7 +749,7 @@ export function App() {
               disabled={isExporting}
               onClick={() => setExportMenuOpen((v) => !v)}
             >
-              {isExporting ? 'Exporting…' : 'Export / Save ▾'}
+              {isExporting ? 'Exporting…' : 'Export ▾'}
             </button>
             {exportMenuOpen && (
               <div class="dropdown-menu" onMouseLeave={() => setExportMenuOpen(false)}>
@@ -595,11 +776,17 @@ export function App() {
                   <small>Load a previously downloaded house plan</small>
                 </button>
 
-                <div class="dropdown-section">2D &amp; 3D Sharing</div>
+                <div class="dropdown-section">2D Blueprint Exports</div>
                 <button class="dropdown-item" onClick={() => void handleExportPdf()}>
                   <span>Download 2D Blueprint (.pdf)</span>
-                  <small>Multi-floor vector PDF with dimensions &amp; room schedule</small>
+                  <small>Multi-floor vector PDF with dimensions &amp; schedule</small>
                 </button>
+                <button class="dropdown-item" onClick={handleExportSvg}>
+                  <span>Download 2D Vector (.svg)</span>
+                  <small>Scalable architectural vector for Figma / Illustrator</small>
+                </button>
+
+                <div class="dropdown-section">3D Sharing &amp; Models</div>
                 <button class="dropdown-item" onClick={() => void handleExportGlb()}>
                   <span>Download 3D Model (.glb)</span>
                   <small>Universal 3D format (Windows, macOS, mobile, Blender)</small>
@@ -615,13 +802,37 @@ export function App() {
               </div>
             )}
           </div>
+
+          <button
+            class="icon-btn"
+            title={`Switch to ${theme === 'dark' ? 'Light Paper' : 'Dark Studio'} theme`}
+            onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+          >
+            {theme === 'dark' ? '☀' : '☾'}
+          </button>
+
+          <button
+            class="icon-btn"
+            title="Keyboard shortcuts & guide (?)"
+            onClick={() => setShortcutsOpen(true)}
+          >
+            ?
+          </button>
+
+          <button
+            class="icon-btn mobile-only"
+            title="Toggle inspector panel"
+            onClick={() => setMobileDrawer((d) => (d === 'right' ? 'none' : 'right'))}
+          >
+            ⚙
+          </button>
         </div>
       </header>
 
       {/* MAIN STUDIO WORKSPACE */}
       <div class="workspace">
         {/* LEFT SIDEBAR */}
-        <aside class="left-sidebar">
+        <aside class={`left-sidebar ${mobileDrawer === 'left' ? 'drawer-open' : ''}`}>
           {mode === 'edit' ? (
             <>
               <div class="sidebar-section">
@@ -638,19 +849,23 @@ export function App() {
                 <div class="tool-grid">
                   {(
                     [
-                      ['select', '↖ Select'],
-                      ['wall', '╱ Wall'],
-                      ['room', '▢ Room'],
-                      ['door', '🚪 Door'],
-                      ['window', '🪟 Window'],
-                      ['furniture', '🛋 Object'],
-                      ['measure', '📏 Measure'],
-                    ] as Array<[EditorTool, string]>
-                  ).map(([id, label]) => (
+                      ['select', '↖ Select', 'V'],
+                      ['wall', '╱ Wall', 'W'],
+                      ['room', '▢ Room', 'B'],
+                      ['door', '🚪 Door', 'D'],
+                      ['window', '🪟 Window', 'N'],
+                      ['furniture', '🛋 Object', 'F'],
+                      ['measure', '📏 Measure', 'M'],
+                    ] as Array<[EditorTool, string, string]>
+                  ).map(([id, label, key]) => (
                     <button
                       key={id}
                       class={`tool-btn ${tool === id ? 'active' : ''}`}
-                      onClick={() => setTool(id)}
+                      title={`Shortcut: ${key}`}
+                      onClick={() => {
+                        setTool(id);
+                        setMobileDrawer('none');
+                      }}
                     >
                       {label}
                     </button>
@@ -723,7 +938,7 @@ export function App() {
               </div>
             </>
           ) : (
-            /* READ MODE SIDEBAR: Floors + Searchable Room Directory */
+            /* READ MODE SIDEBAR */
             <>
               <div class="sidebar-section">
                 <div class="section-header">
@@ -738,7 +953,11 @@ export function App() {
                         class={`floor-item ${fl.id === activeFloor.id ? 'active' : ''}`}
                         onClick={() => {
                           setActiveFloorId(fl.id);
-                          setView3DOptions((prev) => ({ ...prev, showAllFloors: false }));
+                          setView3DOptions((prev) => ({
+                            ...prev,
+                            showAllFloors: false,
+                            explodedFloors: false,
+                          }));
                         }}
                       >
                         <div>
@@ -792,13 +1011,15 @@ export function App() {
         </aside>
 
         {/* CENTER VIEWPORTS */}
-        <main class="viewport-stage">
+        <main class="viewport-stage" onClick={() => mobileDrawer !== 'none' && setMobileDrawer('none')}>
           {(viewLayout === '2d' || viewLayout === 'split') && (
             <div class="viewport-pane">
               <Canvas2D
                 floor={activeFloor}
+                belowFloor={belowFloor}
                 unit={project.unit}
                 mode={mode}
+                theme={theme}
                 tool={tool}
                 activeFurnitureKind={activeFurnitureKind}
                 selection={selection}
@@ -833,22 +1054,28 @@ export function App() {
         </main>
 
         {/* RIGHT INSPECTOR */}
-        <Inspector
-          project={project}
-          floor={activeFloor}
-          mode={mode}
-          selection={selection}
-          onChangeFloor={updateActiveFloor}
-          onChangeProject={(patch, record = true) =>
-            updateProject((p) => ({ ...p, ...patch }), record)
-          }
-          onBeginTransaction={handleBeginTransaction}
-          onEndTransaction={handleEndTransaction}
-          onDeleteSelected={handleDeleteSelected}
-        />
+        <div class={`inspector-wrap ${mobileDrawer === 'right' ? 'drawer-open' : ''}`}>
+          <Inspector
+            project={project}
+            floor={activeFloor}
+            mode={mode}
+            selection={selection}
+            onChangeFloor={updateActiveFloor}
+            onChangeProject={(patch, record = true) =>
+              updateProject((p) => ({ ...p, ...patch }), record)
+            }
+            onBeginTransaction={handleBeginTransaction}
+            onEndTransaction={handleEndTransaction}
+            onDeleteSelected={handleDeleteSelected}
+            onDuplicateSelected={handleDuplicateSelected}
+          />
+        </div>
       </div>
 
-      {/* AI GENERATE MODAL */}
+      {/* MODALS */}
+      {summaryOpen && <SummaryCostModal project={project} onClose={() => setSummaryOpen(false)} />}
+      {shortcutsOpen && <ShortcutsModal onClose={() => setShortcutsOpen(false)} />}
+
       {aiModalOpen && (
         <AiGenerateModal
           onClose={() => setAiModalOpen(false)}
@@ -856,7 +1083,6 @@ export function App() {
         />
       )}
 
-      {/* PROJECTS MODAL */}
       {projectsOpen && (
         <ProjectsModal
           currentProjectId={project.id}

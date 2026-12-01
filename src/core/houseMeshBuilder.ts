@@ -37,21 +37,25 @@ export function buildHouse3DGroup({
       : sortedFloors.filter((f) => f.id === activeFloorId);
 
   const highestFloor = floorsToRender[floorsToRender.length - 1];
+  const explodeGap = !forExport && options.showAllFloors && options.explodedFloors ? 2.6 : 0;
 
-  for (const floor of floorsToRender) {
+  floorsToRender.forEach((floor, idx) => {
     const isActive = floor.id === activeFloorId;
     const floorGroup = buildFloorGroup(floor, {
       cutawayWalls: !forExport && options.cutawayWalls,
       showFurniture: forExport ? true : options.showFurniture,
       selection: !forExport && isActive ? selection : null,
-      dimmed: !forExport && options.showAllFloors && !isActive && floorsToRender.length > 1,
+      dimmed: !forExport && options.showAllFloors && !options.explodedFloors && !isActive && floorsToRender.length > 1,
+      extraElevation: idx * explodeGap,
+      warmGlow: !forExport && options.lighting === 'evening' && idx === floorsToRender.length - 1,
     });
     root.add(floorGroup);
-  }
+  });
 
-  // Optional architectural roof cap on top floor
+  // Smart architectural roof cap on top floor (leaves outdoor patios & BBQ roofs open to sky!)
   if (options.showRoof && highestFloor) {
-    const roof = buildRoofCap(highestFloor, !forExport && options.cutawayWalls);
+    const topExtraElev = (floorsToRender.length - 1) * explodeGap;
+    const roof = buildRoofCap(highestFloor, !forExport && options.cutawayWalls, topExtraElev);
     if (roof) root.add(roof);
   }
 
@@ -65,11 +69,13 @@ function buildFloorGroup(
     showFurniture: boolean;
     selection: SelectionTarget;
     dimmed: boolean;
+    extraElevation: number;
+    warmGlow: boolean;
   },
 ): THREE.Group {
   const group = new THREE.Group();
   group.name = sanitizeNodeName(floor.name);
-  group.position.y = floor.elevation;
+  group.position.y = floor.elevation + cfg.extraElevation;
 
   // 1. Rooms (Floor Slabs)
   for (const room of floor.rooms) {
@@ -118,6 +124,19 @@ function buildFloorGroup(
       const fGroup = buildFurniture3D(item, isSelected);
       tagSubtreePick(fGroup, { type: 'furniture', id: item.id, floorId: floor.id });
       group.add(fGroup);
+    }
+  }
+
+  // 4. Optional warm interior glow lights in Dusk/Evening mode
+  if (cfg.warmGlow) {
+    const litRooms = floor.rooms.slice(0, 3);
+    for (const room of litRooms) {
+      if (room.points.length < 3) continue;
+      const cx = room.points.reduce((s, p) => s + p.x, 0) / room.points.length;
+      const cy = room.points.reduce((s, p) => s + p.y, 0) / room.points.length;
+      const glow = new THREE.PointLight('#fde68a', 2.2, 12, 1.8);
+      glow.position.set(cx, Math.min(2.3, floor.wallHeight - 0.4), cy);
+      group.add(glow);
     }
   }
 
@@ -510,14 +529,8 @@ function buildFurniture3D(item: FurnitureItem, isSelected: boolean): THREE.Group
   return g;
 }
 
-function buildRoofCap(topFloor: Floor, cutaway: boolean): THREE.Mesh | null {
-  const b = floorBounds(topFloor);
-  if (b.empty) return null;
-  const overhang = 0.35;
-  const rw = b.maxX - b.minX + overhang * 2;
-  const rd = b.maxY - b.minY + overhang * 2;
-  const roofY = topFloor.elevation + (cutaway ? 1.15 : topFloor.wallHeight) + 0.12;
-
+function buildRoofCap(topFloor: Floor, cutaway: boolean, extraElevation = 0): THREE.Object3D | null {
+  const roofY = topFloor.elevation + extraElevation + (cutaway ? 1.15 : topFloor.wallHeight) + 0.01;
   const mat = new THREE.MeshStandardMaterial({
     color: '#334155',
     roughness: 0.72,
@@ -525,9 +538,46 @@ function buildRoofCap(topFloor: Floor, cutaway: boolean): THREE.Mesh | null {
     transparent: true,
     opacity: 0.92,
   });
+
+  // Smart roof: cover only enclosed indoor rooms (leave outdoor terraces, patios & BBQ roofs open!)
+  const indoorRooms = topFloor.rooms.filter((r) => r.category !== 'outdoor' && r.points.length >= 3);
+  if (indoorRooms.length > 0) {
+    const roofGroup = new THREE.Group();
+    roofGroup.name = 'Smart_Roof_Cap';
+    for (const room of indoorRooms) {
+      const shape = new THREE.Shape();
+      shape.moveTo(room.points[0].x, -room.points[0].y);
+      for (let i = 1; i < room.points.length; i++) {
+        shape.lineTo(room.points[i].x, -room.points[i].y);
+      }
+      shape.closePath();
+
+      const geo = new THREE.ExtrudeGeometry(shape, {
+        depth: 0.2,
+        bevelEnabled: true,
+        bevelThickness: 0.03,
+        bevelSize: 0.12,
+        bevelSegments: 1,
+      });
+      geo.rotateX(-Math.PI / 2);
+      const slab = new THREE.Mesh(geo, mat);
+      slab.position.y = roofY;
+      slab.castShadow = true;
+      slab.receiveShadow = true;
+      roofGroup.add(slab);
+    }
+    return roofGroup;
+  }
+
+  const b = floorBounds(topFloor);
+  if (b.empty) return null;
+  const overhang = 0.35;
+  const rw = b.maxX - b.minX + overhang * 2;
+  const rd = b.maxY - b.minY + overhang * 2;
+
   const mesh = new THREE.Mesh(new THREE.BoxGeometry(rw, 0.22, rd), mat);
   mesh.name = 'Roof_Cap';
-  mesh.position.set((b.minX + b.maxX) / 2, roofY, (b.minY + b.maxY) / 2);
+  mesh.position.set((b.minX + b.maxX) / 2, roofY + 0.11, (b.minY + b.maxY) / 2);
   mesh.castShadow = true;
   mesh.receiveShadow = true;
   return mesh;

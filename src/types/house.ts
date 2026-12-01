@@ -131,9 +131,13 @@ export type SelectionTarget =
 
 export interface View3DOptions {
   showAllFloors: boolean;
+  explodedFloors: boolean;
   showRoof: boolean;
   cutawayWalls: boolean;
   lighting: 'day' | 'evening';
   showFurniture: boolean;
   showGrid: boolean;
+  showRoomLabels: boolean;
 }
+
+export type UiTheme = 'dark' | 'light';

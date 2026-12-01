@@ -41,6 +41,14 @@ interface TourStop {
   durationSec: number;
 }
 
+interface RoomLabel3D {
+  id: string;
+  floorId: string;
+  name: string;
+  areaText: string;
+  pos: THREE.Vector3;
+}
+
 export function Viewport3D({
   project,
   activeFloorId,
@@ -53,6 +61,7 @@ export function Viewport3D({
   handleRef,
 }: Viewport3DProps) {
   const hostRef = useRef<HTMLDivElement>(null);
+  const labelElsRef = useRef<Map<string, HTMLButtonElement>>(new Map());
 
   const sceneRef = useRef<THREE.Scene | null>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
@@ -67,11 +76,49 @@ export function Viewport3D({
   } | null>(null);
   const flyTargetRef = useRef<{ pos: THREE.Vector3; target: THREE.Vector3 } | null>(null);
 
-  // Auto 3D Tour state
+  // Auto 3D Tour & First-Person Walk state
   const [tourActive, setTourActive] = useState(false);
   const [tourPaused, setTourPaused] = useState(false);
   const [tourIndex, setTourIndex] = useState(0);
   const [tourSpeed, setTourSpeed] = useState<1 | 1.5 | 2>(1);
+  const [walkActive, setWalkActive] = useState(false);
+
+  const walkKeysRef = useRef<Set<string>>(new Set());
+  const walkActiveRef = useRef(false);
+  walkActiveRef.current = walkActive;
+
+  // Projected 3D room labels list
+  const roomLabels = useMemo<RoomLabel3D[]>(() => {
+    if (!options.showRoomLabels) return [];
+    const sortedFloors = [...project.floors].sort((a, b) => a.level - b.level);
+    const visible = options.showAllFloors
+      ? sortedFloors
+      : sortedFloors.filter((f) => f.id === activeFloorId);
+    const explodeGap = options.showAllFloors && options.explodedFloors ? 2.6 : 0;
+
+    const list: RoomLabel3D[] = [];
+    visible.forEach((fl, idx) => {
+      // When stacked (non-exploded) and multi-floor, only label active floor to avoid cluttered overlapping text
+      if (options.showAllFloors && !options.explodedFloors && visible.length > 1 && fl.id !== activeFloorId) {
+        return;
+      }
+      const elev = fl.elevation + idx * explodeGap;
+      for (const room of fl.rooms) {
+        const c = polygonCentroid(room.points);
+        list.push({
+          id: room.id,
+          floorId: fl.id,
+          name: room.name,
+          areaText: formatArea(polygonArea(room.points), project.unit),
+          pos: new THREE.Vector3(c.x, elev + 1.35, c.y),
+        });
+      }
+    });
+    return list;
+  }, [project, activeFloorId, options.showRoomLabels, options.showAllFloors, options.explodedFloors]);
+
+  const roomLabelsRef = useRef<RoomLabel3D[]>(roomLabels);
+  roomLabelsRef.current = roomLabels;
 
   const tourStops = useMemo<TourStop[]>(() => {
     const sortedFloors = [...project.floors].sort((a, b) => a.level - b.level);
@@ -120,7 +167,6 @@ export function Viewport3D({
     return stops;
   }, [project]);
 
-  // Refs for animation loop access without re-mounting WebGL
   const tourRuntimeRef = useRef({
     active: false,
     paused: false,
@@ -162,13 +208,13 @@ export function Viewport3D({
 
     const stop = stops[wrapped];
     if (stop.kind === 'overview') {
-      onOptionsChangeRef.current({ showAllFloors: true, cutawayWalls: false });
+      onOptionsChangeRef.current({ showAllFloors: true, explodedFloors: false, cutawayWalls: false });
       onSelectRef.current(null, stop.floorId);
     } else {
-      // Show single floor cleanly when touring upstairs/downstairs rooms so ceiling never blocks view
       const multiFloor = projectRef.current.floors.length > 1;
       onOptionsChangeRef.current({
         showAllFloors: !multiFloor,
+        explodedFloors: false,
         showRoof: false,
       });
       if (stop.roomId) {
@@ -179,6 +225,7 @@ export function Viewport3D({
 
   const startTour = () => {
     if (tourRuntimeRef.current.stops.length === 0) return;
+    setWalkActive(false);
     flyTargetRef.current = null;
     setTourActive(true);
     setTourPaused(false);
@@ -211,21 +258,59 @@ export function Viewport3D({
     let target: THREE.Vector3;
 
     if (preset === 'top') {
+      setWalkActive(false);
       pos = new THREE.Vector3(cx, baseElev + span * 1.45, cz + 0.01);
       target = new THREE.Vector3(cx, baseElev, cz);
     } else if (preset === 'front') {
+      setWalkActive(false);
       pos = new THREE.Vector3(cx, baseElev + span * 0.45, cz + span * 1.25);
       target = new THREE.Vector3(cx, baseElev + 1.4, cz);
     } else if (preset === 'walk') {
-      pos = new THREE.Vector3(cx - span * 0.25, baseElev + 1.65, cz + span * 0.25);
-      target = new THREE.Vector3(cx + 1.0, baseElev + 1.5, cz - 1.0);
+      setWalkActive(true);
+      if (projectRef.current.floors.length > 1) {
+        onOptionsChangeRef.current({ showAllFloors: false, explodedFloors: false });
+      }
+      pos = new THREE.Vector3(cx, baseElev + 1.65, cz + Math.min(3.5, span * 0.25));
+      target = new THREE.Vector3(cx, baseElev + 1.55, cz - 1.5);
     } else {
+      setWalkActive(false);
       pos = new THREE.Vector3(cx + span * 0.85, baseElev + span * 0.78, cz + span * 0.92);
       target = new THREE.Vector3(cx, baseElev + 1.0, cz);
     }
 
     flyTargetRef.current = { pos, target };
   };
+
+  // WASD keyboard listener for Eye-Level Walkthrough
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement ||
+        e.target instanceof HTMLSelectElement
+      ) {
+        return;
+      }
+      if (!walkActiveRef.current) return;
+      const k = e.key.toLowerCase();
+      if (k === 'escape') {
+        setWalkActive(false);
+        return;
+      }
+      if (k === 'w' || k === 'a' || k === 's' || k === 'd') {
+        walkKeysRef.current.add(k);
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      walkKeysRef.current.delete(e.key.toLowerCase());
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+    };
+  }, []);
 
   // Mount Three.js engine once
   useEffect(() => {
@@ -261,13 +346,12 @@ export function Viewport3D({
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
     controls.dampingFactor = 0.08;
-    controls.maxPolarAngle = Math.PI / 2 - 0.03;
-    controls.minDistance = 1.5;
-    controls.maxDistance = 85;
+    controls.maxPolarAngle = Math.PI / 2 - 0.02;
+    controls.minDistance = 0.8;
+    controls.maxDistance = 90;
     controls.target.set(0, 1.2, 0);
     controlsRef.current = controls;
 
-    // Pause tour or cancel fly-to if user manually grabs the 3D view
     controls.addEventListener('start', () => {
       flyTargetRef.current = null;
       if (tourRuntimeRef.current.active && !tourRuntimeRef.current.paused) {
@@ -286,7 +370,7 @@ export function Viewport3D({
     sun.shadow.mapSize.height = 2048;
     sun.shadow.camera.near = 2;
     sun.shadow.camera.far = 75;
-    const d = 18;
+    const d = 20;
     sun.shadow.camera.left = -d;
     sun.shadow.camera.right = d;
     sun.shadow.camera.top = d;
@@ -317,7 +401,7 @@ export function Viewport3D({
     scene.add(grid);
     gridRef.current = grid;
 
-    // Pointer picking (distinguish click vs orbit drag)
+    // Pointer picking
     const raycaster = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
     let downX = 0;
@@ -351,7 +435,6 @@ export function Viewport3D({
     renderer.domElement.addEventListener('pointerdown', onPointerDown);
     renderer.domElement.addEventListener('pointerup', onPointerUp);
 
-    // ResizeObserver
     const ro = new ResizeObserver(() => {
       const w = Math.max(1, host.clientWidth);
       const h = Math.max(1, host.clientHeight);
@@ -361,7 +444,6 @@ export function Viewport3D({
     });
     ro.observe(host);
 
-    // Expose imperative handle
     if (handleRef) {
       handleRef.current = {
         capturePng: () => {
@@ -373,10 +455,14 @@ export function Viewport3D({
       };
     }
 
-    // Animation loop with smooth cinematic Auto Tour
+    // Animation loop: Tour + WASD Walk + Projected 3D Room Labels
     let rafId = 0;
     let lastTime = performance.now();
     const desiredPos = new THREE.Vector3();
+    const forward = new THREE.Vector3();
+    const right = new THREE.Vector3();
+    const moveDelta = new THREE.Vector3();
+    const projVec = new THREE.Vector3();
 
     const tick = (now: number) => {
       rafId = requestAnimationFrame(tick);
@@ -402,6 +488,22 @@ export function Viewport3D({
         if (tour.elapsed >= stop.durationSec) {
           jumpToTourStop(tour.index + 1);
         }
+      } else if (walkActiveRef.current && walkKeysRef.current.size > 0) {
+        flyTargetRef.current = null;
+        camera.getWorldDirection(forward);
+        forward.y = 0;
+        if (forward.lengthSq() > 1e-6) forward.normalize();
+        right.crossVectors(forward, camera.up).normalize();
+
+        moveDelta.set(0, 0, 0);
+        const speed = 4.2 * dt;
+        if (walkKeysRef.current.has('w')) moveDelta.addScaledVector(forward, speed);
+        if (walkKeysRef.current.has('s')) moveDelta.addScaledVector(forward, -speed);
+        if (walkKeysRef.current.has('d')) moveDelta.addScaledVector(right, speed);
+        if (walkKeysRef.current.has('a')) moveDelta.addScaledVector(right, -speed);
+
+        camera.position.add(moveDelta);
+        controls.target.add(moveDelta);
       } else if (flyTargetRef.current) {
         camera.position.lerp(flyTargetRef.current.pos, 0.1);
         controls.target.lerp(flyTargetRef.current.target, 0.1);
@@ -415,6 +517,29 @@ export function Viewport3D({
 
       controls.update();
       renderer.render(scene, camera);
+
+      // Project floating 3D room labels cleanly in DOM without React re-renders
+      const labels = roomLabelsRef.current;
+      if (labels.length > 0) {
+        const w = host.clientWidth;
+        const h = host.clientHeight;
+        for (const lbl of labels) {
+          const el = labelElsRef.current.get(lbl.id);
+          if (!el) continue;
+          projVec.copy(lbl.pos).project(camera);
+          const visible = projVec.z >= -1 && projVec.z <= 1;
+          if (!visible) {
+            el.style.opacity = '0';
+            el.style.pointerEvents = 'none';
+          } else {
+            const sx = (projVec.x * 0.5 + 0.5) * w;
+            const sy = (-projVec.y * 0.5 + 0.5) * h;
+            el.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -50%)`;
+            el.style.opacity = '1';
+            el.style.pointerEvents = 'auto';
+          }
+        }
+      }
     };
     rafId = requestAnimationFrame(tick);
 
@@ -479,12 +604,12 @@ export function Viewport3D({
     } else {
       scene.background = new THREE.Color('#060b16');
       scene.fog = new THREE.Fog('#060b16', 35, 100);
-      lights.hemi.intensity = 0.42;
+      lights.hemi.intensity = 0.36;
       lights.hemi.color.set('#60a5fa');
-      lights.sun.intensity = 0.9;
+      lights.sun.intensity = 0.72;
       lights.sun.color.set('#fbbf24');
       lights.sun.position.set(-14, 14, 18);
-      lights.fill.intensity = 0.65;
+      lights.fill.intensity = 0.45;
     }
   }, [options.lighting, options.showGrid]);
 
@@ -492,6 +617,7 @@ export function Viewport3D({
   useEffect(() => {
     if (!focusPoint) return;
     stopTour();
+    setWalkActive(false);
     flyTargetRef.current = {
       pos: new THREE.Vector3(focusPoint.x + 6.5, focusPoint.elevation + 6.2, focusPoint.y + 6.8),
       target: new THREE.Vector3(focusPoint.x, focusPoint.elevation + 0.8, focusPoint.y),
@@ -504,10 +630,40 @@ export function Viewport3D({
     <div class="viewport-canvas-wrap">
       <div ref={hostRef} class="viewport-canvas" />
 
+      {/* Projected 3D Room Labels Layer */}
+      {options.showRoomLabels && (
+        <div class="labels-3d-layer" aria-hidden="false">
+          {roomLabels.map((lbl) => {
+            const isSel = selection?.type === 'room' && selection.id === lbl.id;
+            return (
+              <button
+                key={lbl.id}
+                ref={(el) => {
+                  if (el) labelElsRef.current.set(lbl.id, el);
+                  else labelElsRef.current.delete(lbl.id);
+                }}
+                class={`label-3d-pill ${isSel ? 'selected' : ''}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSelect({ type: 'room', id: lbl.id }, lbl.floorId);
+                }}
+              >
+                <span class="label-3d-name">{lbl.name}</span>
+                <span class="label-3d-area">{lbl.areaText}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       <div class="viewport-badge">
         <span>3D Interactive View</span>
         <span class="badge-hint">
-          {mode === 'read' ? 'Orbit · Scroll zoom · Click rooms' : 'Drag to orbit · Click elements'}
+          {walkActive
+            ? 'W/A/S/D to walk · Drag to look · Esc to exit'
+            : mode === 'read'
+              ? 'Orbit · Scroll zoom · Click rooms'
+              : 'Drag to orbit · Click elements'}
         </span>
       </div>
 
@@ -571,7 +727,7 @@ export function Viewport3D({
             title="Start or stop guided 3D Auto Tour across all floors and rooms"
             onClick={toggleTour}
           >
-            {tourActive ? '⏹ Stop Tour' : '▶ Auto 3D Tour'}
+            {tourActive ? '⏹ Stop Tour' : '▶ Auto Tour'}
           </button>
         </div>
 
@@ -585,8 +741,12 @@ export function Viewport3D({
           <button class="pill-btn" title="Front elevation" onClick={() => applyCameraPreset('front')}>
             Front
           </button>
-          <button class="pill-btn" title="Eye-level interior view" onClick={() => applyCameraPreset('walk')}>
-            Eye
+          <button
+            class={`pill-btn ${walkActive ? 'active' : ''}`}
+            title="Eye-level WASD walkthrough inside the house"
+            onClick={() => applyCameraPreset('walk')}
+          >
+            🚶 Walk
           </button>
         </div>
 
@@ -594,9 +754,35 @@ export function Viewport3D({
           <button
             class={`pill-btn ${options.showAllFloors ? 'active' : ''}`}
             title="Show all floors stacked or active floor only"
-            onClick={() => onOptionsChange({ showAllFloors: !options.showAllFloors })}
+            onClick={() =>
+              onOptionsChange({
+                showAllFloors: !options.showAllFloors,
+                explodedFloors: !options.showAllFloors ? options.explodedFloors : false,
+              })
+            }
           >
             {options.showAllFloors ? 'All Floors' : '1 Floor'}
+          </button>
+          {project.floors.length > 1 && (
+            <button
+              class={`pill-btn ${options.explodedFloors ? 'active' : ''}`}
+              title="Explode floors vertically to inspect every level simultaneously"
+              onClick={() =>
+                onOptionsChange({
+                  showAllFloors: true,
+                  explodedFloors: !options.explodedFloors,
+                })
+              }
+            >
+              Explode
+            </button>
+          )}
+          <button
+            class={`pill-btn ${options.showRoomLabels ? 'active' : ''}`}
+            title="Show floating clickable room labels in 3D"
+            onClick={() => onOptionsChange({ showRoomLabels: !options.showRoomLabels })}
+          >
+            Labels
           </button>
           <button
             class={`pill-btn ${options.cutawayWalls ? 'active' : ''}`}
@@ -607,14 +793,14 @@ export function Viewport3D({
           </button>
           <button
             class={`pill-btn ${options.showRoof ? 'active' : ''}`}
-            title="Toggle roof cap"
+            title="Smart roof cap (covers indoor rooms while leaving outdoor/BBQ roofs open)"
             onClick={() => onOptionsChange({ showRoof: !options.showRoof })}
           >
             Roof
           </button>
           <button
             class={`pill-btn ${options.lighting === 'evening' ? 'active' : ''}`}
-            title="Toggle Day / Evening lighting"
+            title="Toggle Day / Dusk warm interior lighting"
             onClick={() =>
               onOptionsChange({ lighting: options.lighting === 'day' ? 'evening' : 'day' })
             }
