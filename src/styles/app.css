@@ -579,6 +579,60 @@ button {
   font-size: 11px;
 }
 
+.quick-action-bar {
+  position: absolute;
+  top: 44px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 4px;
+  border-radius: 9px;
+  background: rgba(15, 23, 42, 0.92);
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45);
+  z-index: 16;
+  white-space: nowrap;
+}
+
+.studio-shell[data-theme='light'] .quick-action-bar {
+  background: rgba(255, 255, 255, 0.96);
+  border-color: rgba(2, 132, 199, 0.35);
+}
+
+.pill-btn.danger-pill {
+  color: #fca5a5;
+}
+
+.pill-btn.danger-pill:hover {
+  background: rgba(239, 68, 68, 0.25);
+  color: #ffffff;
+}
+
+.cat-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.cat-tab {
+  border: 1px solid var(--border);
+  background: var(--bg-0);
+  color: var(--text-2);
+  border-radius: 99px;
+  padding: 3px 7px;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.cat-tab.active {
+  background: rgba(56, 189, 248, 0.16);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 .viewport-3d-controls,
 .viewport-2d-controls {
   position: absolute;

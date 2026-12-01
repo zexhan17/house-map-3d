@@ -653,8 +653,8 @@ export function createPakistani5MarlaHouse(): HouseProject {
           { id: 'p0f_dining', kind: 'table', label: '6-Seater Dining Table', x: -1.8, y: 0.4, width: 2.1, depth: 1.05, height: 0.76, rotation: 0, color: '#92400e' },
           { id: 'p0f_plant', kind: 'plant', label: 'Corner Palm', x: -3.3, y: 6.25, width: 0.55, depth: 0.55, height: 1.45, rotation: 0, color: '#16a34a' },
 
-          // Staircase to 1st Floor
-          { id: 'p0f_stairs', kind: 'stairs', label: 'Stairs to 1st Floor', x: 1.25, y: 0.35, width: 1.08, depth: 2.6, height: 3.1, rotation: 0, color: '#a8a29e' },
+          // Staircase to 1st Floor (U-Shaped Dog-Leg Stairs!)
+          { id: 'p0f_stairs', kind: 'stairs_u', label: 'U-Shaped Stairs to 1st Floor', x: 1.25, y: 0.35, width: 1.68, depth: 2.8, height: 3.1, rotation: 0, color: '#a8a29e' },
 
           // Public Guest Washroom
           { id: 'p0f_g_sink', kind: 'sink', label: 'Guest Vanity', x: 3.1, y: 0.48, width: 0.85, depth: 0.48, height: 0.85, rotation: 0, color: '#e2e8f0' },
@@ -894,8 +894,8 @@ export function createPakistani5MarlaHouse(): HouseProject {
           { id: 'p1f_tv', kind: 'tv_unit', label: 'TV Console', x: -0.25, y: 0.0, width: 1.7, depth: 0.42, height: 0.52, rotation: -Math.PI / 2, color: '#1e293b' },
           { id: 'p1f_fridge', kind: 'fridge', label: 'Lounge Fridge', x: -0.15, y: 3.2, width: 0.8, depth: 0.74, height: 1.82, rotation: Math.PI, color: '#cbd5e1' },
 
-          // Stairs up to 2nd Floor
-          { id: 'p1f_stairs', kind: 'stairs', label: 'Stairs to 2nd Floor', x: 1.25, y: 0.0, width: 1.08, depth: 2.6, height: 3.0, rotation: 0, color: '#a8a29e' },
+          // Stairs up to 2nd Floor (U-Shaped Dog-Leg Stairs!)
+          { id: 'p1f_stairs', kind: 'stairs_u', label: 'U-Shaped Stairs to 2nd Floor', x: 1.25, y: 0.0, width: 1.68, depth: 2.8, height: 3.0, rotation: 0, color: '#a8a29e' },
 
           // Study / Utility Nook
           { id: 'p1f_desk', kind: 'desk', label: 'Study Desk', x: 3.15, y: 0.0, width: 1.4, depth: 0.65, height: 0.75, rotation: -Math.PI / 2, color: '#92400e' },

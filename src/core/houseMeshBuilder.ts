@@ -465,14 +465,156 @@ function buildFurniture3D(item: FurnitureItem, isSelected: boolean): THREE.Group
       break;
     }
     case 'stairs': {
-      const steps = Math.max(6, Math.round(d / 0.28));
+      // Straight staircase with realistic open underside (space beneath upper steps!) + handrail
+      const steps = Math.max(8, Math.round(d / 0.27));
       const stepD = d / steps;
       const stepH = h / steps;
+      const treadThick = Math.max(0.14, stepH * 0.95);
       for (let i = 0; i < steps; i++) {
-        const sh = stepH * (i + 1);
+        const yTop = stepH * (i + 1);
         const sz = d / 2 - stepD * (i + 0.5);
-        addBox(w, sh, stepD * 0.98, 0, sh / 2, sz, mainMat);
+        addBox(w, treadThick, stepD * 1.02, 0, yTop - treadThick / 2, sz, mainMat);
       }
+      // Subtle side rail posts
+      const railMat = new THREE.MeshStandardMaterial({ color: '#475569', metalness: 0.45, roughness: 0.35 });
+      addBox(0.05, h * 0.32, 0.05, -w / 2 + 0.04, h * 0.16, d / 2 - 0.06, railMat);
+      addBox(0.05, h * 0.32, 0.05, -w / 2 + 0.04, h + 0.45 - h * 0.16, -d / 2 + 0.06, railMat);
+      break;
+    }
+    case 'stairs_u': {
+      // U-Shaped (Dog-Leg) staircase — most popular Pakistani house stairs!
+      // Left half climbs back -> mid landing at rear -> Right half climbs forward (open underside!)
+      const gap = Math.min(0.12, w * 0.06);
+      const flightW = (w - gap) / 2;
+      const landingD = Math.min(d * 0.36, flightW + 0.08);
+      const runD = Math.max(0.6, d - landingD);
+      const halfSteps = Math.max(5, Math.round(runD / 0.27));
+      const totalSteps = halfSteps * 2 + 1;
+      const stepH = h / totalSteps;
+      const stepD = runD / halfSteps;
+      const treadThick = Math.max(0.14, stepH * 0.95);
+
+      // Flight 1 (left side, going from front +d/2 toward back -d/2 + landingD)
+      for (let i = 0; i < halfSteps; i++) {
+        const yTop = stepH * (i + 1);
+        const sz = d / 2 - stepD * (i + 0.5);
+        addBox(flightW, treadThick, stepD * 1.02, -w / 2 + flightW / 2, yTop - treadThick / 2, sz, mainMat);
+      }
+      // Mid-landing across full width at rear (-d/2 .. -d/2 + landingD) — open space underneath!
+      const landY = stepH * (halfSteps + 1);
+      addBox(w, 0.16, landingD, 0, landY - 0.08, -d / 2 + landingD / 2, mainMat);
+      // Support columns under rear corners of landing
+      addBox(0.12, landY - 0.16, 0.12, -w / 2 + 0.06, (landY - 0.16) / 2, -d / 2 + 0.06, darkMat);
+      addBox(0.12, landY - 0.16, 0.12, w / 2 - 0.06, (landY - 0.16) / 2, -d / 2 + 0.06, darkMat);
+
+      // Flight 2 (right side, climbing forward from landing toward +d/2 — tall open headspace underneath!)
+      for (let i = 0; i < halfSteps; i++) {
+        const yTop = landY + stepH * (i + 1);
+        const sz = -d / 2 + landingD + stepD * (i + 0.5);
+        addBox(flightW, treadThick, stepD * 1.02, w / 2 - flightW / 2, yTop - treadThick / 2, sz, mainMat);
+      }
+      break;
+    }
+    case 'stairs_l': {
+      // L-Shaped (Quarter-Turn) staircase: Flight 1 climbs back -> corner landing -> Flight 2 turns right!
+      const flightW = Math.min(w * 0.45, d * 0.45, 1.1);
+      const run1 = Math.max(0.6, d - flightW);
+      const run2 = Math.max(0.6, w - flightW);
+      const s1 = Math.max(4, Math.round(run1 / 0.27));
+      const s2 = Math.max(4, Math.round(run2 / 0.27));
+      const totalSteps = s1 + s2 + 1;
+      const stepH = h / totalSteps;
+      const treadThick = Math.max(0.14, stepH * 0.95);
+
+      // Flight 1 on left edge climbing from +d/2 toward back
+      const stepD1 = run1 / s1;
+      for (let i = 0; i < s1; i++) {
+        const yTop = stepH * (i + 1);
+        const sz = d / 2 - stepD1 * (i + 0.5);
+        addBox(flightW, treadThick, stepD1 * 1.02, -w / 2 + flightW / 2, yTop - treadThick / 2, sz, mainMat);
+      }
+      // Corner landing at back-left
+      const landY = stepH * (s1 + 1);
+      addBox(flightW, 0.16, flightW, -w / 2 + flightW / 2, landY - 0.08, -d / 2 + flightW / 2, mainMat);
+      addBox(0.12, landY - 0.16, 0.12, -w / 2 + 0.06, (landY - 0.16) / 2, -d / 2 + 0.06, darkMat);
+
+      // Flight 2 along back edge turning right (+X) — completely open underneath!
+      const stepW2 = run2 / s2;
+      for (let i = 0; i < s2; i++) {
+        const yTop = landY + stepH * (i + 1);
+        const sx = -w / 2 + flightW + stepW2 * (i + 0.5);
+        addBox(stepW2 * 1.02, treadThick, flightW, sx, yTop - treadThick / 2, -d / 2 + flightW / 2, mainMat);
+      }
+      break;
+    }
+    case 'stairs_spiral': {
+      // Compact spiral staircase around central steel pole
+      const radius = Math.min(w, d) / 2;
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, h + 0.3, 14), darkMat);
+      pole.position.set(0, (h + 0.3) / 2, 0);
+      pole.castShadow = true;
+      g.add(pole);
+
+      const steps = 14;
+      const stepH = h / steps;
+      const treadW = radius * 0.92;
+      const treadD = Math.max(0.26, (2 * Math.PI * radius * 0.6) / steps);
+      for (let i = 0; i < steps; i++) {
+        const angle = (i / steps) * Math.PI * 1.85;
+        const pivot = new THREE.Group();
+        pivot.position.y = stepH * (i + 1);
+        pivot.rotation.y = angle;
+        const tread = new THREE.Mesh(new THREE.BoxGeometry(treadW, 0.07, treadD), mainMat);
+        tread.position.set(treadW / 2, 0, 0);
+        tread.castShadow = true;
+        tread.receiveShadow = true;
+        pivot.add(tread);
+        g.add(pivot);
+      }
+      break;
+    }
+    case 'stairs_under_bath': {
+      // Complete Architectural Combo: Rising Staircase + Enclosed Powder Washroom Tucked Underneath!
+      const steps = Math.max(10, Math.round(d / 0.27));
+      const stepD = d / steps;
+      const stepH = h / steps;
+      const treadThick = Math.max(0.14, stepH * 0.95);
+
+      for (let i = 0; i < steps; i++) {
+        const yTop = stepH * (i + 1);
+        const sz = d / 2 - stepD * (i + 0.5);
+        addBox(w, treadThick, stepD * 1.02, 0, yTop - treadThick / 2, sz, mainMat);
+      }
+
+      // Enclosed powder room box tucked neatly under the tall back half of the staircase
+      const bathDepth = d * 0.52;
+      const bathHeight = Math.min(2.15, h * 0.72);
+      const bathCenterZ = -d / 2 + bathDepth / 2;
+      const wallT = 0.08;
+      const bathWallMat = new THREE.MeshStandardMaterial({ color: '#e2e8f0', roughness: 0.75 });
+      const tileMat = new THREE.MeshStandardMaterial({ color: '#bae6fd', roughness: 0.35 });
+      const doorMat = new THREE.MeshStandardMaterial({ color: '#92400e', roughness: 0.55 });
+
+      // Tiled bathroom floor pad under stairs
+      addBox(w - 0.04, 0.04, bathDepth, 0, 0.02, bathCenterZ, tileMat);
+      // Back wall & right wall enclosing the washroom
+      addBox(w, bathHeight, wallT, 0, bathHeight / 2, -d / 2 + wallT / 2, bathWallMat);
+      addBox(wallT, bathHeight, bathDepth, w / 2 - wallT / 2, bathHeight / 2, bathCenterZ, bathWallMat);
+      // Front partition wall separating low stair void from powder room
+      addBox(w, bathHeight * 0.72, wallT, 0, (bathHeight * 0.72) / 2, bathCenterZ + bathDepth / 2, bathWallMat);
+      // Side wall with mini washroom door (slightly open) on the left side!
+      const doorW = Math.min(0.72, bathDepth * 0.48);
+      const doorH = Math.min(1.9, bathHeight - 0.1);
+      addBox(wallT, bathHeight, bathDepth - doorW, -w / 2 + wallT / 2, bathHeight / 2, -d / 2 + (bathDepth - doorW) / 2, bathWallMat);
+      const doorLeaf = new THREE.Mesh(new THREE.BoxGeometry(0.04, doorH, doorW), doorMat);
+      doorLeaf.position.set(-w / 2 - 0.14, doorH / 2, bathCenterZ + bathDepth / 2 - doorW / 2);
+      doorLeaf.rotation.y = 0.4;
+      g.add(doorLeaf);
+
+      // Compact WC Toilet & Corner Vanity Sink inside the under-stair washroom!
+      addBox(0.38, 0.42, 0.56, 0.08, 0.21, -d / 2 + 0.42, accentMat);
+      addBox(0.4, 0.76, 0.22, 0.08, 0.38, -d / 2 + 0.2, accentMat);
+      addBox(0.38, 0.78, 0.42, w / 2 - 0.28, 0.39, bathCenterZ + bathDepth * 0.18, accentMat);
       break;
     }
     case 'car': {

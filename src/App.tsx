@@ -33,7 +33,7 @@ import {
 } from './core/history';
 import { HouseParseError, MAX_IMPORT_BYTES, parseHouseProject } from './core/parser';
 import { createId, formatArea, polygonArea, polygonCentroid, totalFloorArea } from './core/geometry';
-import { FURNITURE_CATALOG } from './core/catalog';
+import { CATALOG_CATEGORIES, FURNITURE_CATALOG, type CatalogCategory } from './core/catalog';
 import { export2DBlueprintPdf } from './core/exportPdf';
 import { downloadFloorSvg } from './core/exportSvg';
 import { downloadPngDataUrl, downloadProjectJson, exportHouseAsGlb } from './core/export3d';
@@ -71,6 +71,7 @@ export function App() {
   const [viewLayout, setViewLayout] = useState<ViewLayout>(initialMode === 'read' ? '3d' : 'split');
   const [tool, setTool] = useState<EditorTool>('select');
   const [activeFurnitureKind, setActiveFurnitureKind] = useState<FurnitureKind>('sofa');
+  const [catalogCategory, setCatalogCategory] = useState<CatalogCategory | 'all'>('all');
   const [selection, setSelection] = useState<SelectionTarget>(null);
 
   const [view3DOptions, setView3DOptions] = useState<View3DOptions>({
@@ -854,33 +855,58 @@ export function App() {
                       ['room', '▢ Room', 'B'],
                       ['door', '🚪 Door', 'D'],
                       ['window', '🪟 Window', 'N'],
-                      ['furniture', '🛋 Object', 'F'],
+                      ['furniture', '🛋 Objects', 'F'],
                       ['measure', '📏 Measure', 'M'],
                     ] as Array<[EditorTool, string, string]>
                   ).map(([id, label, key]) => (
                     <button
                       key={id}
-                      class={`tool-btn ${tool === id ? 'active' : ''}`}
+                      class={`tool-btn ${tool === id && !(id === 'furniture' && catalogCategory === 'stairs') ? 'active' : ''}`}
                       title={`Shortcut: ${key}`}
                       onClick={() => {
                         setTool(id);
+                        if (id === 'furniture' && catalogCategory === 'stairs') setCatalogCategory('all');
                         setMobileDrawer('none');
                       }}
                     >
                       {label}
                     </button>
                   ))}
+                  <button
+                    class={`tool-btn ${tool === 'furniture' && catalogCategory === 'stairs' ? 'active' : ''}`}
+                    title="Place Straight, U-Shaped, L-Shaped, Spiral Stairs, or Stairs + Under-Stair Washroom"
+                    onClick={() => {
+                      setTool('furniture');
+                      setCatalogCategory('stairs');
+                      setActiveFurnitureKind('stairs_u');
+                    }}
+                  >
+                    🪜 Stairs
+                  </button>
                 </div>
               </div>
 
               {tool === 'furniture' && (
                 <div class="sidebar-section">
                   <div class="section-header">
-                    <span>Furniture Catalog</span>
+                    <span>{catalogCategory === 'stairs' ? 'Stairs & Under-Bath' : 'Object Catalog'}</span>
                     <span class="floor-item-meta">R = rotate</span>
                   </div>
+                  <div class="cat-tabs">
+                    {CATALOG_CATEGORIES.map((cat) => (
+                      <button
+                        key={cat.id}
+                        class={`cat-tab ${catalogCategory === cat.id ? 'active' : ''}`}
+                        onClick={() => setCatalogCategory(cat.id)}
+                      >
+                        {cat.label}
+                      </button>
+                    ))}
+                  </div>
                   <div class="catalog-grid">
-                    {FURNITURE_CATALOG.map((item) => (
+                    {FURNITURE_CATALOG.filter(
+                      (item) => catalogCategory === 'all' || item.category === catalogCategory,
+                    ).map((item) => (
                       <button
                         key={item.kind}
                         class={`catalog-btn ${activeFurnitureKind === item.kind ? 'active' : ''}`}
@@ -1029,6 +1055,8 @@ export function App() {
                 onChangeFloor={updateActiveFloor}
                 onBeginTransaction={handleBeginTransaction}
                 onEndTransaction={handleEndTransaction}
+                onDeleteSelected={handleDeleteSelected}
+                onDuplicateSelected={handleDuplicateSelected}
               />
             </div>
           )}

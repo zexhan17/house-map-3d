@@ -8,6 +8,7 @@ import type {
 } from '../types/house';
 import { ROOM_CATEGORY_PRESETS } from '../core/catalog';
 import { formatArea, formatLength, polygonArea, totalFloorArea, wallLength } from '../core/geometry';
+import { insertOpeningOnWall, resizeWallLength, splitWallAtMidpoint } from '../core/wallOps';
 
 export interface InspectorProps {
   project: HouseProject;
@@ -122,7 +123,8 @@ export function Inspector({
   if (selection?.type === 'wall') {
     const wall = floor.walls.find((w) => w.id === selection.id);
     if (wall) {
-      const len = wallLength(wall);
+      const lenM = wallLength(wall);
+      const displayLen = unit === 'ft' ? Number((lenM * 3.28084).toFixed(2)) : Number(lenM.toFixed(2));
       return (
         <aside class="inspector-panel">
           <div class="panel-header">
@@ -139,8 +141,54 @@ export function Inspector({
             </div>
           </div>
           <div class="form-group">
-            <label>Length</label>
-            <div class="readonly-pill">{formatLength(len, unit)}</div>
+            <label>Exact Length ({unit}) — pulls connected corners</label>
+            <input
+              type="number"
+              step={unit === 'ft' ? '0.5' : '0.1'}
+              min={unit === 'ft' ? '1' : '0.3'}
+              max={unit === 'ft' ? '150' : '50'}
+              value={displayLen}
+              onFocus={onBeginTransaction}
+              onChange={(e) => {
+                const raw = Number((e.target as HTMLInputElement).value);
+                if (!Number.isFinite(raw) || raw <= 0) return;
+                const meters = unit === 'ft' ? raw / 3.28084 : raw;
+                onChangeFloor((fl) => resizeWallLength(fl, wall.id, meters), true);
+              }}
+              onBlur={onEndTransaction}
+            />
+          </div>
+          <div class="form-row">
+            <button
+              class="btn-secondary"
+              style={{ flex: 1 }}
+              onClick={() => {
+                const res = insertOpeningOnWall(floor, wall.id, 'door');
+                if (res) onChangeFloor(() => res.floor, true);
+              }}
+            >
+              + Door
+            </button>
+            <button
+              class="btn-secondary"
+              style={{ flex: 1 }}
+              onClick={() => {
+                const res = insertOpeningOnWall(floor, wall.id, 'window');
+                if (res) onChangeFloor(() => res.floor, true);
+              }}
+            >
+              + Window
+            </button>
+            <button
+              class="btn-secondary"
+              title="Split wall at midpoint"
+              onClick={() => {
+                const res = splitWallAtMidpoint(floor, wall.id);
+                if (res) onChangeFloor(() => res.floor, true);
+              }}
+            >
+              ✂
+            </button>
           </div>
           <div class="form-group">
             <label>Thickness ({wall.thickness.toFixed(2)} m)</label>

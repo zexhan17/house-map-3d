@@ -29,6 +29,12 @@ import {
   wallLength,
 } from '../core/geometry';
 import { getFurnitureTemplate } from '../core/catalog';
+import {
+  insertOpeningOnWall,
+  moveWallConnected,
+  moveWallEndpointConnected,
+  splitWallAtMidpoint,
+} from '../core/wallOps';
 
 export interface Canvas2DProps {
   floor: Floor;
@@ -45,6 +51,8 @@ export interface Canvas2DProps {
   onChangeFloor: (updater: (floor: Floor) => Floor, recordHistory?: boolean) => void;
   onBeginTransaction?: () => void;
   onEndTransaction?: () => void;
+  onDeleteSelected?: () => void;
+  onDuplicateSelected?: () => void;
 }
 
 interface Camera2D {
@@ -58,9 +66,10 @@ interface Camera2D {
 
 type DragState =
   | { kind: 'pan'; startScreen: Point2D; startCam: Camera2D }
-  | { kind: 'wall_end'; wallId: string; end: 1 | 2 }
-  | { kind: 'wall_move'; wallId: string; startWorld: Point2D; origWall: Wall }
+  | { kind: 'wall_end'; wallId: string; end: 1 | 2; origFloor: Floor }
+  | { kind: 'wall_move'; wallId: string; startWorld: Point2D; origFloor: Floor }
   | { kind: 'furniture_move'; itemId: string; offset: Point2D }
+  | { kind: 'furniture_rotate'; itemId: string }
   | { kind: 'opening_slide'; openingId: string; wallId: string }
   | { kind: 'room_vertex'; roomId: string; vertexIdx: number }
   | { kind: 'room_move'; roomId: string; startWorld: Point2D; origPoints: Point2D[] }
@@ -88,10 +97,11 @@ export function Canvas2D(props: Canvas2DProps) {
 
   const [showAllDims, setShowAllDims] = useState(false);
   const [showGhostFloor, setShowGhostFloor] = useState(true);
+  const [connectedWalls, setConnectedWalls] = useState(true);
   const [snapStep, setSnapStep] = useState<0.25 | 0.1 | 0>(0.25);
 
-  const optsRef = useRef({ showAllDims, showGhostFloor, snapStep });
-  optsRef.current = { showAllDims, showGhostFloor, snapStep };
+  const optsRef = useRef({ showAllDims, showGhostFloor, connectedWalls, snapStep });
+  optsRef.current = { showAllDims, showGhostFloor, connectedWalls, snapStep };
 
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -307,7 +317,7 @@ export function Canvas2D(props: Canvas2DProps) {
       drawOpening2D(ctx, op, wall, cam.scale, isSelected, isLight);
     }
 
-    // 5. Selection handles in Edit mode
+    // 5. Selection handles in Edit mode (Wall endpoints, Room vertices, Furniture rotate knob, Opening distance readouts)
     if (curMode === 'edit' && curSel) {
       if (curSel.type === 'wall') {
         const wl = wallMap.get(curSel.id);
@@ -321,6 +331,30 @@ export function Canvas2D(props: Canvas2DProps) {
           for (const pt of rm.points) {
             drawHandle(ctx, pt.x, pt.y, cam.scale, '#f59e0b');
           }
+        }
+      } else if (curSel.type === 'furniture') {
+        const item = curFloor.furniture.find((f) => f.id === curSel.id);
+        if (item) {
+          const knob = getFurnitureRotateHandle(item, cam.scale);
+          ctx.save();
+          ctx.strokeStyle = '#38bdf8';
+          ctx.lineWidth = 1.6 / cam.scale;
+          ctx.beginPath();
+          ctx.moveTo(item.x, item.y);
+          ctx.lineTo(knob.x, knob.y);
+          ctx.stroke();
+          ctx.restore();
+          drawHandle(ctx, knob.x, knob.y, cam.scale, '#a855f7');
+          if (dragRef.current?.kind === 'furniture_rotate') {
+            const deg = Math.round(((item.rotation * 180) / Math.PI + 360) % 360);
+            drawDimensionPill(ctx, knob.x, knob.y - 0.4, `${deg}°`, cam.scale, '#7c3aed');
+          }
+        }
+      } else if (curSel.type === 'opening') {
+        const op = curFloor.openings.find((o) => o.id === curSel.id);
+        const wl = op ? wallMap.get(op.wallId) : undefined;
+        if (op && wl) {
+          drawOpeningOffsets(ctx, op, wl, curUnit, cam.scale);
         }
       }
     }
@@ -668,19 +702,19 @@ export function Canvas2D(props: Canvas2DProps) {
     }
 
     // SELECT tool
-    // 1. Check handles of currently selected wall or room first
-    const handleRadius = 14 / camRef.current.scale;
+    // 1. Check handles of currently selected wall, room, or furniture rotation knob first
+    const handleRadius = 15 / camRef.current.scale;
     if (curSel?.type === 'wall') {
       const wl = curFloor.walls.find((x) => x.id === curSel.id);
       if (wl) {
         if (distance(world, { x: wl.x1, y: wl.y1 }) <= handleRadius) {
           propsRef.current.onBeginTransaction?.();
-          dragRef.current = { kind: 'wall_end', wallId: wl.id, end: 1 };
+          dragRef.current = { kind: 'wall_end', wallId: wl.id, end: 1, origFloor: curFloor };
           return;
         }
         if (distance(world, { x: wl.x2, y: wl.y2 }) <= handleRadius) {
           propsRef.current.onBeginTransaction?.();
-          dragRef.current = { kind: 'wall_end', wallId: wl.id, end: 2 };
+          dragRef.current = { kind: 'wall_end', wallId: wl.id, end: 2, origFloor: curFloor };
           return;
         }
       }
@@ -693,6 +727,16 @@ export function Canvas2D(props: Canvas2DProps) {
             dragRef.current = { kind: 'room_vertex', roomId: rm.id, vertexIdx: i };
             return;
           }
+        }
+      }
+    } else if (curSel?.type === 'furniture') {
+      const item = curFloor.furniture.find((f) => f.id === curSel.id);
+      if (item) {
+        const knob = getFurnitureRotateHandle(item, camRef.current.scale);
+        if (distance(world, knob) <= handleRadius * 1.2) {
+          propsRef.current.onBeginTransaction?.();
+          dragRef.current = { kind: 'furniture_rotate', itemId: item.id };
+          return;
         }
       }
     }
@@ -728,7 +772,7 @@ export function Canvas2D(props: Canvas2DProps) {
         kind: 'wall_move',
         wallId: nearWall.wall.id,
         startWorld: world,
-        origWall: { ...nearWall.wall },
+        origFloor: curFloor,
       };
       return;
     }
@@ -798,40 +842,38 @@ export function Canvas2D(props: Canvas2DProps) {
 
     if (drag.kind === 'wall_end') {
       const snapped = snapPoint(world, drag.wallId);
+      const linked = optsRef.current.connectedWalls;
       onChangeFloor(
-        (fl) => ({
-          ...fl,
-          walls: fl.walls.map((wl) => {
-            if (wl.id !== drag.wallId) return wl;
-            const nx1 = drag.end === 1 ? snapped.x : wl.x1;
-            const ny1 = drag.end === 1 ? snapped.y : wl.y1;
-            const nx2 = drag.end === 2 ? snapped.x : wl.x2;
-            const ny2 = drag.end === 2 ? snapped.y : wl.y2;
-            if (Math.hypot(nx2 - nx1, ny2 - ny1) < 0.2) return wl;
-            return { ...wl, x1: nx1, y1: ny1, x2: nx2, y2: ny2 };
-          }),
-        }),
+        () => moveWallEndpointConnected(drag.origFloor, drag.wallId, drag.end, snapped, linked),
         false,
       );
       return;
     }
 
     if (drag.kind === 'wall_move') {
-      const dx = snapValue(world.x - drag.startWorld.x, GRID_STEP);
-      const dy = snapValue(world.y - drag.startWorld.y, GRID_STEP);
+      const step = optsRef.current.snapStep || 0.05;
+      const dx = snapValue(world.x - drag.startWorld.x, step);
+      const dy = snapValue(world.y - drag.startWorld.y, step);
+      const linked = optsRef.current.connectedWalls;
+      onChangeFloor(
+        () => moveWallConnected(drag.origFloor, drag.wallId, dx, dy, linked),
+        false,
+      );
+      return;
+    }
+
+    if (drag.kind === 'furniture_rotate') {
+      const item = propsRef.current.floor.furniture.find((f) => f.id === drag.itemId);
+      if (!item) return;
+      // Angle relative to top (-Y) direction, snapped to 15-degree increments for effortless alignment
+      const rawAngle = Math.atan2(world.y - item.y, world.x - item.x) + Math.PI / 2;
+      const snapRad = Math.PI / 12; // 15°
+      const snappedRot = Math.round(rawAngle / snapRad) * snapRad;
       onChangeFloor(
         (fl) => ({
           ...fl,
-          walls: fl.walls.map((wl) =>
-            wl.id === drag.wallId
-              ? {
-                  ...wl,
-                  x1: drag.origWall.x1 + dx,
-                  y1: drag.origWall.y1 + dy,
-                  x2: drag.origWall.x2 + dx,
-                  y2: drag.origWall.y2 + dy,
-                }
-              : wl,
+          furniture: fl.furniture.map((f) =>
+            f.id === drag.itemId ? { ...f, rotation: snappedRot } : f,
           ),
         }),
         false,
@@ -840,8 +882,9 @@ export function Canvas2D(props: Canvas2DProps) {
     }
 
     if (drag.kind === 'furniture_move') {
-      const nx = snapValue(world.x - drag.offset.x, 0.1);
-      const ny = snapValue(world.y - drag.offset.y, 0.1);
+      const step = optsRef.current.snapStep === 0 ? 0.02 : 0.1;
+      const nx = snapValue(world.x - drag.offset.x, step);
+      const ny = snapValue(world.y - drag.offset.y, step);
       onChangeFloor(
         (fl) => ({
           ...fl,
@@ -984,6 +1027,7 @@ export function Canvas2D(props: Canvas2DProps) {
       drag.kind === 'wall_end' ||
       drag.kind === 'wall_move' ||
       drag.kind === 'furniture_move' ||
+      drag.kind === 'furniture_rotate' ||
       drag.kind === 'opening_slide' ||
       drag.kind === 'room_vertex' ||
       drag.kind === 'room_move'
@@ -1029,12 +1073,210 @@ export function Canvas2D(props: Canvas2DProps) {
       />
       <div class="viewport-badge">
         <span>2D Blueprint</span>
+        {mode === 'edit' && tool === 'select' && (
+          <span class="badge-hint">Drag walls (linked corners stretch!) · Drag purple knob to rotate objects</span>
+        )}
         {mode === 'edit' && tool === 'wall' && <span class="badge-hint">Click to chain walls · Right-click/Esc to stop</span>}
         {mode === 'edit' && tool === 'room' && <span class="badge-hint">Drag rectangle to create room + walls</span>}
         {mode === 'edit' && (tool === 'door' || tool === 'window') && <span class="badge-hint">Click on any wall to insert</span>}
         {mode === 'edit' && tool === 'furniture' && <span class="badge-hint">Click to place · Press R to rotate</span>}
         {mode === 'edit' && tool === 'measure' && <span class="badge-hint">Drag between two points</span>}
       </div>
+
+      {/* Floating On-Canvas Contextual Quick-Action Bar */}
+      {mode === 'edit' && selection && (
+        <div class="quick-action-bar">
+          {selection.type === 'wall' && (
+            <>
+              <button
+                class="pill-btn"
+                title="Insert a door onto this wall"
+                onClick={() => {
+                  const res = insertOpeningOnWall(floor, selection.id, 'door');
+                  if (res) {
+                    onChangeFloor(() => res.floor, true);
+                    onSelect({ type: 'opening', id: res.openingId });
+                  }
+                }}
+              >
+                + Door
+              </button>
+              <button
+                class="pill-btn"
+                title="Insert a window onto this wall"
+                onClick={() => {
+                  const res = insertOpeningOnWall(floor, selection.id, 'window');
+                  if (res) {
+                    onChangeFloor(() => res.floor, true);
+                    onSelect({ type: 'opening', id: res.openingId });
+                  }
+                }}
+              >
+                + Window
+              </button>
+              <button
+                class="pill-btn"
+                title="Split wall into 2 segments at its midpoint"
+                onClick={() => {
+                  const res = splitWallAtMidpoint(floor, selection.id);
+                  if (res) {
+                    onChangeFloor(() => res.floor, true);
+                    onSelect({ type: 'wall', id: res.newWallIds[0] });
+                  }
+                }}
+              >
+                ✂ Split
+              </button>
+            </>
+          )}
+
+          {selection.type === 'opening' &&
+            (() => {
+              const op = floor.openings.find((o) => o.id === selection.id);
+              if (!op) return null;
+              return (
+                <>
+                  {op.kind === 'door' && (
+                    <>
+                      <button
+                        class="pill-btn"
+                        title="Flip door swing side (inside/outside)"
+                        onClick={() =>
+                          onChangeFloor(
+                            (fl) => ({
+                              ...fl,
+                              openings: fl.openings.map((o) =>
+                                o.id === op.id ? { ...o, flip: !o.flip } : o,
+                              ),
+                            }),
+                            true,
+                          )
+                        }
+                      >
+                        ⇄ Flip
+                      </button>
+                      <button
+                        class="pill-btn"
+                        title="Switch left/right hinge"
+                        onClick={() =>
+                          onChangeFloor(
+                            (fl) => ({
+                              ...fl,
+                              openings: fl.openings.map((o) =>
+                                o.id === op.id
+                                  ? { ...o, swing: o.swing === 'left' ? 'right' : 'left' }
+                                  : o,
+                              ),
+                            }),
+                            true,
+                          )
+                        }
+                      >
+                        Hinge
+                      </button>
+                    </>
+                  )}
+                  <button
+                    class="pill-btn"
+                    title="Decrease width by 0.15m"
+                    onClick={() =>
+                      onChangeFloor(
+                        (fl) => ({
+                          ...fl,
+                          openings: fl.openings.map((o) =>
+                            o.id === op.id ? { ...o, width: Math.max(0.45, Number((o.width - 0.15).toFixed(2))) } : o,
+                          ),
+                        }),
+                        true,
+                      )
+                    }
+                  >
+                    −W
+                  </button>
+                  <button
+                    class="pill-btn"
+                    title="Increase width by 0.15m"
+                    onClick={() =>
+                      onChangeFloor(
+                        (fl) => ({
+                          ...fl,
+                          openings: fl.openings.map((o) =>
+                            o.id === op.id ? { ...o, width: Math.min(3.6, Number((o.width + 0.15).toFixed(2))) } : o,
+                          ),
+                        }),
+                        true,
+                      )
+                    }
+                  >
+                    +W
+                  </button>
+                </>
+              );
+            })()}
+
+          {selection.type === 'furniture' && (
+            <>
+              <button
+                class="pill-btn"
+                title="Rotate 45° clockwise (R)"
+                onClick={() =>
+                  onChangeFloor(
+                    (fl) => ({
+                      ...fl,
+                      furniture: fl.furniture.map((f) =>
+                        f.id === selection.id
+                          ? { ...f, rotation: (f.rotation + Math.PI / 4) % (Math.PI * 2) }
+                          : f,
+                      ),
+                    }),
+                    true,
+                  )
+                }
+              >
+                ↻ 45°
+              </button>
+              <button
+                class="pill-btn"
+                title="Rotate 90° clockwise"
+                onClick={() =>
+                  onChangeFloor(
+                    (fl) => ({
+                      ...fl,
+                      furniture: fl.furniture.map((f) =>
+                        f.id === selection.id
+                          ? { ...f, rotation: (f.rotation + Math.PI / 2) % (Math.PI * 2) }
+                          : f,
+                      ),
+                    }),
+                    true,
+                  )
+                }
+              >
+                ↻ 90°
+              </button>
+            </>
+          )}
+
+          {selection.type !== 'opening' && props.onDuplicateSelected && (
+            <button
+              class="pill-btn"
+              title="Duplicate (Ctrl+D)"
+              onClick={props.onDuplicateSelected}
+            >
+              ⧉ Copy
+            </button>
+          )}
+          {props.onDeleteSelected && (
+            <button
+              class="pill-btn danger-pill"
+              title="Delete (Del)"
+              onClick={props.onDeleteSelected}
+            >
+              🗑
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Floating 2D Navigation & Precision Bar */}
       <div class="viewport-2d-controls">
@@ -1068,15 +1310,24 @@ export function Canvas2D(props: Canvas2DProps) {
             </button>
           )}
           {mode === 'edit' && (
-            <button
-              class={`pill-btn ${snapStep > 0 ? 'active' : ''}`}
-              title="Cycle snap precision (0.25m / 0.10m / Off)"
-              onClick={() =>
-                setSnapStep((s) => (s === 0.25 ? 0.1 : s === 0.1 ? 0 : 0.25))
-              }
-            >
-              {snapStep === 0 ? 'Snap: Off' : `Snap: ${snapStep}m`}
-            </button>
+            <>
+              <button
+                class={`pill-btn ${connectedWalls ? 'active' : ''}`}
+                title="Linked Wall Drag: moving a wall automatically stretches touching corners & rooms"
+                onClick={() => setConnectedWalls((v) => !v)}
+              >
+                {connectedWalls ? '🔗 Linked' : '⛓ Free'}
+              </button>
+              <button
+                class={`pill-btn ${snapStep > 0 ? 'active' : ''}`}
+                title="Cycle snap precision (0.25m / 0.10m / Off)"
+                onClick={() =>
+                  setSnapStep((s) => (s === 0.25 ? 0.1 : s === 0.1 ? 0 : 0.25))
+                }
+              >
+                {snapStep === 0 ? 'Snap: Off' : `Snap: ${snapStep}m`}
+              </button>
+            </>
           )}
         </div>
       </div>
@@ -1104,7 +1355,7 @@ function drawGhostFloor2D(
   }
   // Highlight staircase footprint from floor below for easy vertical alignment!
   for (const f of belowFloor.furniture) {
-    if (f.kind !== 'stairs') continue;
+    if (!f.kind.startsWith('stairs')) continue;
     ctx.save();
     ctx.translate(f.x, f.y);
     ctx.rotate(f.rotation);
@@ -1415,15 +1666,116 @@ function drawFurniture2D(
         ctx.lineTo(hw, sy);
         ctx.stroke();
       }
-      // Up arrow
       ctx.strokeStyle = '#f8fafc';
       ctx.beginPath();
-      ctx.moveTo(0, hd * 0.7);
-      ctx.lineTo(0, -hd * 0.7);
+      ctx.moveTo(0, hd * 0.72);
+      ctx.lineTo(0, -hd * 0.72);
       ctx.lineTo(-hw * 0.35, -hd * 0.45);
-      ctx.moveTo(0, -hd * 0.7);
+      ctx.moveTo(0, -hd * 0.72);
       ctx.lineTo(hw * 0.35, -hd * 0.45);
       ctx.stroke();
+    } else if (item.kind === 'stairs_u') {
+      // U-Shaped (Dog-Leg) 2D symbol: center divider, mid-landing at top, treads on both flights + U-turn arrow
+      const landD = Math.min(item.depth * 0.35, hw + 0.08);
+      ctx.beginPath();
+      ctx.moveTo(-hw, -hd + landD);
+      ctx.lineTo(hw, -hd + landD);
+      ctx.moveTo(0, -hd + landD);
+      ctx.lineTo(0, hd);
+      ctx.stroke();
+      const steps = Math.max(4, Math.round((item.depth - landD) / 0.28));
+      for (let i = 1; i < steps; i++) {
+        const sy = -hd + landD + (i / steps) * (item.depth - landD);
+        ctx.beginPath();
+        ctx.moveTo(-hw, sy);
+        ctx.lineTo(hw, sy);
+        ctx.stroke();
+      }
+      // U-turn directional arrow
+      ctx.strokeStyle = '#f8fafc';
+      ctx.lineWidth = 1.4 / scale;
+      ctx.beginPath();
+      ctx.moveTo(-hw * 0.5, hd * 0.75);
+      ctx.lineTo(-hw * 0.5, -hd + landD * 0.5);
+      ctx.lineTo(hw * 0.5, -hd + landD * 0.5);
+      ctx.lineTo(hw * 0.5, hd * 0.75);
+      ctx.lineTo(hw * 0.26, hd * 0.52);
+      ctx.moveTo(hw * 0.5, hd * 0.75);
+      ctx.lineTo(hw * 0.74, hd * 0.52);
+      ctx.stroke();
+    } else if (item.kind === 'stairs_l') {
+      // L-Shaped 2D symbol: left flight up -> corner landing -> top flight right
+      const fw = Math.min(item.width * 0.45, item.depth * 0.45, 1.1);
+      ctx.beginPath();
+      ctx.moveTo(-hw + fw, -hd + fw);
+      ctx.lineTo(-hw + fw, hd);
+      ctx.moveTo(-hw + fw, -hd + fw);
+      ctx.lineTo(hw, -hd + fw);
+      ctx.stroke();
+      const s1 = Math.max(3, Math.round((item.depth - fw) / 0.28));
+      for (let i = 1; i < s1; i++) {
+        const sy = -hd + fw + (i / s1) * (item.depth - fw);
+        ctx.beginPath();
+        ctx.moveTo(-hw, sy);
+        ctx.lineTo(-hw + fw, sy);
+        ctx.stroke();
+      }
+      const s2 = Math.max(3, Math.round((item.width - fw) / 0.28));
+      for (let i = 1; i < s2; i++) {
+        const sx = -hw + fw + (i / s2) * (item.width - fw);
+        ctx.beginPath();
+        ctx.moveTo(sx, -hd);
+        ctx.lineTo(sx, -hd + fw);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = '#f8fafc';
+      ctx.beginPath();
+      ctx.moveTo(-hw + fw / 2, hd * 0.75);
+      ctx.lineTo(-hw + fw / 2, -hd + fw / 2);
+      ctx.lineTo(hw * 0.78, -hd + fw / 2);
+      ctx.stroke();
+    } else if (item.kind === 'stairs_spiral') {
+      // Spiral circular staircase 2D symbol
+      const r = Math.min(hw, hd);
+      ctx.fillStyle = item.color;
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      for (let i = 0; i < 12; i++) {
+        const a = (i / 12) * Math.PI * 2;
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+        ctx.stroke();
+      }
+      ctx.fillStyle = '#1e293b';
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.18, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (item.kind === 'stairs_under_bath') {
+      // Stairs + Under-Stair Powder Washroom 2D symbol!
+      const bathD = item.depth * 0.52;
+      const steps = Math.max(6, Math.round(item.depth / 0.28));
+      for (let i = 1; i < steps; i++) {
+        const sy = -hd + (i / steps) * item.depth;
+        ctx.beginPath();
+        ctx.moveTo(-hw, sy);
+        ctx.lineTo(hw, sy);
+        ctx.stroke();
+      }
+      // Highlight tucked washroom zone under upper half in sky blue
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.45)';
+      ctx.fillRect(-hw + 0.05, -hd + 0.05, item.width - 0.1, bathD - 0.08);
+      ctx.strokeStyle = '#0284c7';
+      ctx.lineWidth = 1.6 / scale;
+      ctx.strokeRect(-hw + 0.05, -hd + 0.05, item.width - 0.1, bathD - 0.08);
+      // Mini WC & door indicator
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = `700 ${Math.max(8, Math.min(11, scale * 0.2)) / scale}px system-ui, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('WC', 0, -hd + bathD * 0.5);
     } else if (item.kind === 'bathtub') {
       ctx.strokeRect(-hw + 0.1, -hd + 0.1, item.width - 0.2, item.depth - 0.2);
     } else if (item.kind === 'kitchen_counter') {
@@ -1455,6 +1807,45 @@ function drawFurniture2D(
   }
 
   ctx.restore();
+}
+
+function getFurnitureRotateHandle(item: FurnitureItem, scale: number): Point2D {
+  const dist = item.depth / 2 + Math.max(0.45, 22 / scale);
+  // Local (0, -dist) rotated by item.rotation
+  const sin = Math.sin(item.rotation);
+  const cos = Math.cos(item.rotation);
+  return {
+    x: item.x + dist * sin,
+    y: item.y - dist * cos,
+  };
+}
+
+function drawOpeningOffsets(
+  ctx: CanvasRenderingContext2D,
+  op: Opening,
+  wall: Wall,
+  unit: UnitSystem,
+  scale: number,
+) {
+  const len = wallLength(wall);
+  if (len < 0.8) return;
+  const centerDist = op.offset * len;
+  const halfW = Math.min(op.width, len * 0.9) / 2;
+  const leftGap = Math.max(0, centerDist - halfW);
+  const rightGap = Math.max(0, len - (centerDist + halfW));
+
+  const ang = wallAngle(wall);
+  const nx = -Math.sin(ang) * (wall.thickness / 2 + 0.34);
+  const ny = Math.cos(ang) * (wall.thickness / 2 + 0.34);
+
+  if (leftGap >= 0.25) {
+    const p = pointOnWall(wall, (leftGap / 2) / len);
+    drawDimensionPill(ctx, p.x + nx, p.y + ny, formatLength(leftGap, unit), scale, '#334155');
+  }
+  if (rightGap >= 0.25) {
+    const p = pointOnWall(wall, (len - rightGap / 2) / len);
+    drawDimensionPill(ctx, p.x + nx, p.y + ny, formatLength(rightGap, unit), scale, '#334155');
+  }
 }
 
 function drawHandle(ctx: CanvasRenderingContext2D, x: number, y: number, scale: number, color: string) {
