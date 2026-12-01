@@ -25,6 +25,8 @@ export const FURNITURE_CATALOG: FurnitureTemplate[] = [
   { kind: 'plant', label: 'Indoor Plant', width: 0.55, depth: 0.55, height: 1.25, color: '#22c55e', icon: '🪴' },
   { kind: 'stairs', label: 'Staircase', width: 1.1, depth: 2.8, height: 2.8, color: '#a8a29e', icon: '🪜' },
   { kind: 'car', label: 'Car (Garage)', width: 1.85, depth: 4.3, height: 1.45, color: '#3b82f6', icon: '🚗' },
+  { kind: 'fridge', label: 'Fridge', width: 0.78, depth: 0.72, height: 1.82, color: '#cbd5e1', icon: '🧊' },
+  { kind: 'bbq_grill', label: 'BBQ Grill', width: 1.6, depth: 0.72, height: 1.05, color: '#9a3412', icon: '🔥' },
 ];
 
 export const ROOM_CATEGORY_PRESETS: Record<

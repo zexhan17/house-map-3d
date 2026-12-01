@@ -9,7 +9,7 @@ import type {
   View3DOptions,
   ViewLayout,
 } from './types/house';
-import { createBlankHouse, createSampleHouse } from './core/sampleHouse';
+import { createBlankHouse, createPakistani5MarlaHouse, createSampleHouse } from './core/sampleHouse';
 import {
   deleteProjectFromLibrary,
   listSavedProjects,
@@ -43,12 +43,17 @@ import { ProjectsModal } from './components/ProjectsModal';
 import { AiGenerateModal } from './components/AiGenerateModal';
 
 export function App() {
-  const initialMode: AppMode =
-    new URLSearchParams(window.location.search).get('mode') === 'read' ? 'read' : 'edit';
+  const params = new URLSearchParams(window.location.search);
+  const initialMode: AppMode = params.get('mode') === 'read' ? 'read' : 'edit';
+  const initialDemo = params.get('demo');
 
   // Single atomic Undo/Redo history state — zero lost edits or ref/state drift
   const [history, setHistory] = useState<HistoryState>(() =>
-    createHistoryState(loadActiveProject() ?? createSampleHouse()),
+    createHistoryState(
+      initialDemo === '5marla'
+        ? createPakistani5MarlaHouse()
+        : loadActiveProject() ?? createSampleHouse(),
+    ),
   );
   const project = history.present;
 
@@ -892,6 +897,15 @@ export function App() {
             setFit2DTrigger((n) => n + 1);
             setProjectsOpen(false);
             showToast('Loaded 2-Floor Modern Courtyard Villa sample.', 'success');
+          }}
+          onLoadPakistani5Marla={() => {
+            const pk = createPakistani5MarlaHouse();
+            setHistory(createHistoryState(pk));
+            setActiveFloorId(pk.floors[0].id);
+            setSelection(null);
+            setFit2DTrigger((n) => n + 1);
+            setProjectsOpen(false);
+            showToast('Loaded 5 Marla Pakistani House (3 Floors · 25×45 ft)!', 'success');
           }}
           onTriggerUpload={() => {
             setProjectsOpen(false);

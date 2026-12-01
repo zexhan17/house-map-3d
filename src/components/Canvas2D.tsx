@@ -1285,6 +1285,20 @@ function drawFurniture2D(
     } else if (item.kind === 'kitchen_counter') {
       // Sink basin & burner dots
       ctx.strokeRect(-hw + 0.15, -hd + 0.12, Math.min(0.55, item.width * 0.25), item.depth - 0.24);
+    } else if (item.kind === 'fridge') {
+      // Double-door split line
+      ctx.beginPath();
+      ctx.moveTo(0, -hd);
+      ctx.lineTo(0, hd);
+      ctx.stroke();
+    } else if (item.kind === 'bbq_grill') {
+      // Dark grill grate + embers
+      ctx.fillStyle = '#1e293b';
+      ctx.fillRect(-hw + 0.14, -hd + 0.12, item.width * 0.55, item.depth - 0.24);
+      ctx.fillStyle = '#f97316';
+      ctx.beginPath();
+      ctx.arc(-hw + 0.14 + item.width * 0.275, 0, Math.min(hw, hd) * 0.32, 0, Math.PI * 2);
+      ctx.fill();
     }
   }
 

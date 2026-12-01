@@ -8,6 +8,7 @@ export interface ProjectsModalProps {
   onDeleteSaved: (id: string) => void;
   onNewBlank: () => void;
   onLoadSample: () => void;
+  onLoadPakistani5Marla: () => void;
   onTriggerUpload: () => void;
 }
 
@@ -19,6 +20,7 @@ export function ProjectsModal({
   onDeleteSaved,
   onNewBlank,
   onLoadSample,
+  onLoadPakistani5Marla,
   onTriggerUpload,
 }: ProjectsModalProps) {
   return (
@@ -35,8 +37,11 @@ export function ProjectsModal({
           <button class="btn-primary" onClick={onNewBlank}>
             + Blank House
           </button>
+          <button class="btn-secondary" onClick={onLoadPakistani5Marla}>
+            🇵🇰 5 Marla Pakistani House (3F)
+          </button>
           <button class="btn-secondary" onClick={onLoadSample}>
-            Load 2-Floor Villa Sample
+            2-Floor Villa Sample
           </button>
           <button class="btn-secondary" onClick={onTriggerUpload}>
             Upload .json File

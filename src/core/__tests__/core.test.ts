@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createBlankHouse, createSampleHouse } from '../sampleHouse';
+import { createBlankHouse, createPakistani5MarlaHouse, createSampleHouse } from '../sampleHouse';
 import { HouseParseError, MAX_IMPORT_BYTES, parseHouseProject } from '../parser';
 import {
   formatArea,
@@ -20,6 +20,38 @@ describe('HouseMap 3D Core & Geometry', () => {
     expect(parsed.floors.length).toBe(2);
     expect(parsed.floors[0].rooms.length).toBeGreaterThan(3);
     expect(parsed.floors[0].openings.length).toBeGreaterThan(5);
+  });
+
+  it('parses the 3-floor 5 Marla Pakistani house preset cleanly with zero orphaned openings', () => {
+    const pk = createPakistani5MarlaHouse();
+    const parsed = parseHouseProject(serializeProjectFile(pk));
+    expect(parsed.unit).toBe('ft');
+    expect(parsed.floors.length).toBe(3);
+    // Verify no openings were dropped due to bad wallId references
+    expect(parsed.floors[0].openings.length).toBe(pk.floors[0].openings.length);
+    expect(parsed.floors[1].openings.length).toBe(pk.floors[1].openings.length);
+    expect(parsed.floors[2].openings.length).toBe(pk.floors[2].openings.length);
+    // Verify key features: 4 bedrooms on 1st floor, fridge in 1st floor lounge, BBQ grill on 2nd floor
+    expect(parsed.floors[1].rooms.filter((r) => r.category === 'bedroom').length).toBe(4);
+    expect(parsed.floors[1].furniture.some((f) => f.kind === 'fridge')).toBe(true);
+    expect(parsed.floors[2].furniture.some((f) => f.kind === 'bbq_grill')).toBe(true);
+
+    const group = buildHouse3DGroup({
+      project: parsed,
+      activeFloorId: parsed.floors[0].id,
+      options: {
+        showAllFloors: true,
+        showRoof: false,
+        cutawayWalls: false,
+        lighting: 'day',
+        showFurniture: true,
+        showGrid: true,
+      },
+      selection: null,
+      forExport: true,
+    });
+    expect(group.children.length).toBe(3);
+    disposeObject3D(group);
   });
 
   it('parses a new blank house cleanly', () => {

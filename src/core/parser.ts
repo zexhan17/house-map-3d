@@ -58,6 +58,8 @@ const VALID_FURNITURE_KINDS = new Set<FurnitureKind>([
   'stairs',
   'chair',
   'car',
+  'fridge',
+  'bbq_grill',
 ]);
 
 export class HouseParseError extends Error {

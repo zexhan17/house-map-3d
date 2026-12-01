@@ -69,7 +69,7 @@ COORDINATE & DESIGN RULES:
 - Every wall needs a unique alphanumeric "id" (only letters, numbers, "_", "-"), finite x1,y1,x2,y2 (length >= 0.5m), thickness (0.22 exterior, 0.14 interior), and 6-digit hex color (e.g. "#f1f5f9").
 - Every opening (door/window/arch) MUST reference an existing "wallId" on the SAME floor, with "offset" in [0.15, 0.85], realistic width/height, and sillHeight (0 for door/arch, 0.85 for window).
 - Include realistic furniture items inside rooms using ONLY these kinds:
-  "bed", "sofa", "table", "desk", "kitchen_counter", "toilet", "bathtub", "sink", "wardrobe", "tv_unit", "plant", "stairs", "chair", "car".
+  "bed", "sofa", "table", "desk", "kitchen_counter", "toilet", "bathtub", "sink", "wardrobe", "tv_unit", "plant", "stairs", "chair", "car", "fridge", "bbq_grill".
 - Room "category" MUST be one of:
   "living", "bedroom", "kitchen", "bathroom", "dining", "office", "hallway", "outdoor", "garage", "storage", "other".
 - All colors MUST be 6-digit hex codes like "#dfd3c3".

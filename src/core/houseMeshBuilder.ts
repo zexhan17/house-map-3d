@@ -474,6 +474,33 @@ function buildFurniture3D(item: FurnitureItem, isSelected: boolean): THREE.Group
       }
       break;
     }
+    case 'fridge': {
+      // Sleek double-door refrigerator with metallic handles
+      addBox(w, h, d, 0, h / 2, 0, mainMat);
+      addBox(w * 0.96, 0.02, 0.02, 0, h * 0.36, d / 2 + 0.01, darkMat);
+      addBox(0.02, h * 0.62, 0.02, 0, h * 0.68, d / 2 + 0.01, darkMat);
+      const handleMat = new THREE.MeshStandardMaterial({ color: '#94a3b8', metalness: 0.75, roughness: 0.25 });
+      addBox(0.03, h * 0.28, 0.04, -0.06, h * 0.64, d / 2 + 0.03, handleMat);
+      addBox(0.03, h * 0.28, 0.04, 0.06, h * 0.64, d / 2 + 0.03, handleMat);
+      break;
+    }
+    case 'bbq_grill': {
+      // Masonry / stone BBQ party station with charcoal grate, embers & prep slab
+      addBox(w, h * 0.78, d, 0, h * 0.39, 0, mainMat);
+      addBox(w + 0.06, 0.06, d + 0.06, 0, h * 0.81, 0, darkMat);
+      // Charcoal firebox & glowing coals on left half
+      addBox(w * 0.52, 0.18, d * 0.76, -w * 0.18, h * 0.92, 0, darkMat);
+      const emberMat = new THREE.MeshStandardMaterial({
+        color: '#f97316',
+        emissive: '#ea580c',
+        emissiveIntensity: 0.85,
+        roughness: 0.6,
+      });
+      addBox(w * 0.42, 0.05, d * 0.56, -w * 0.18, h * 0.99, 0, emberMat);
+      // Back splash / hood shield
+      addBox(w * 0.54, 0.34, 0.05, -w * 0.18, h * 1.12, -d * 0.36, darkMat);
+      break;
+    }
     default: {
       addBox(w, h, d, 0, h / 2, 0, mainMat);
       break;

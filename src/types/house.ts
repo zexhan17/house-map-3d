@@ -80,7 +80,9 @@ export type FurnitureKind =
   | 'plant'
   | 'stairs'
   | 'chair'
-  | 'car';
+  | 'car'
+  | 'fridge'
+  | 'bbq_grill';
 
 export interface FurnitureItem {
   id: string;
